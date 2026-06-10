@@ -376,6 +376,7 @@ function initVoxelarium() {
 	var geometryMaterial = Voxelarium.Settings.use_basic_material ? Voxelarium.GeometryBasicBuffer() : Voxelarium.GeometryBuffer();
 
 	geometryShader = Voxelarium.Settings.use_basic_material ? new THREE.MeshBasicMaterial() : Voxelarium.GeometryShader();
+	geometryShader.side = THREE.FrontSide;
 
 	Voxelarium.TextureAtlas.init(32, 64);
 

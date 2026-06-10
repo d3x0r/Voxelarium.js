@@ -425,8 +425,8 @@ var start = Date.now();
 function animate() {
 	var delta = clock.getDelta();
 	var now = Date.now();
-if( delta > 0.033 || (now - start) > 50 )
-	console.log( "Tick is:", delta, now - start );
+	//if( delta > 0.033 || (now - start) > 50 )
+	//	console.log( "Tick is:", delta, now - start );
 	delta = (now - start)/1000;
 	start = now;
 	db_delta += delta;
