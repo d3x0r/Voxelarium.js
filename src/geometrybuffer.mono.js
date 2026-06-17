@@ -1,4 +1,4 @@
-import * as THREE from "../three.js/build/three.module.js"
+import THREE from "../three.loader.js"
 
 let priorFace = null;
 let priorEdge = null;

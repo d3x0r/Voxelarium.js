@@ -1,5 +1,5 @@
 "use strict";
-import * as THREE from "../three.js/build/three.module.js"
+import THREE from "../three.loader.js"
 import {Voxelarium} from "./Voxelarium.core.js"
 import {consts} from "../three.js/personalFill.js"
 import {keys} from "./constants.js"

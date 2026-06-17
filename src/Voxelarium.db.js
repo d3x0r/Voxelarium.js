@@ -2,7 +2,7 @@
 import {Voxelarium} from "./Voxelarium.core.js"
 
 
-import {JSOX} from "../common/JSOX.js"
+import {JSOX} from "jsox"
 
 const l = {
 	playerId : localStorage.getItem( "playerId" ),

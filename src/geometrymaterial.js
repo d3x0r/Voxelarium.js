@@ -1,4 +1,4 @@
-import  "./three.js/three.min.js"
+import THREE from "../three.loader.js"
 
 THREE.GridGeometryMaterial = GeometryMaterial;
 function GeometryMaterial() {
@@ -31,14 +31,9 @@ function GeometryMaterial() {
 
     #include <common>
     #include <uv_pars_vertex>
-<<<<<<< Updated upstream
-    //#include <uv2_pars_vertex>
-    //#include <envmap_pars_vertex>
-=======
     #include <uv2_pars_vertex>
     #include <displacementmap_pars_vertex>
     #include <envmap_pars_vertex>
->>>>>>> Stashed changes
     #include <color_pars_vertex>
     #include <morphtarget_pars_vertex>
     #include <skinning_pars_vertex>
@@ -102,12 +97,8 @@ function GeometryMaterial() {
         vViewPosition = -mvPosition.xyz;
 
     	#include <worldpos_vertex>
-<<<<<<< Updated upstream
     	#include <clipping_planes_vertex>
     	//#include <envmap_vertex>
-=======
-    	#include <envmap_vertex>
->>>>>>> Stashed changes
 
         {
                 ex_texCoord = uv;
@@ -143,12 +134,8 @@ fragmentShader:`
     #include <common>
     #include <packing>
     #include <color_pars_fragment>
-<<<<<<< Updated upstream
-    //#include <uv2_pars_fragment>
-=======
     #include <uv_pars_fragment>
     #include <uv2_pars_fragment>
->>>>>>> Stashed changes
     #include <map_pars_fragment>
     #include <alphamap_pars_fragment>
     #include <aomap_pars_fragment>
@@ -254,15 +241,9 @@ fragmentShader:`
     
     	#include <aomap_fragment>
 
-<<<<<<< Updated upstream
     	vec3 outgoingLight = reflectedLight.indirectDiffuse;
 
     	//#include <envmap_fragment>
-=======
-        vec3 outgoingLight = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + reflectedLight.directSpecular + reflectedLight.indirectSpecular + totalEmissiveRadiance;
-        
-    	#include <envmap_fragment>
->>>>>>> Stashed changes
 
         gl_FragColor = vec4( outgoingLight, diffuseColor.a );
         //vec3 yyNormal = vec3( (zzNormal.x+1.0)/2.0, (zzNormal.y+1.0)/2.0,(zzNormal.z+1.0)/2.0);

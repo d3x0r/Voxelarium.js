@@ -1,8 +1,11 @@
-import * as THREE from "../three.js/build/three.module.js"
+import THREE from "../three.loader.js"
 import {consts,Vector4Pool,Vector3Pool} from "../three.js/personalFill.js"
 import {db} from "./Voxelarium.db.js"
 
 function controls( object, domElement ) {
+
+	return ;
+
 		this.object = object;
 	var scope = this;
 	let mode = 0; // default to game cursor

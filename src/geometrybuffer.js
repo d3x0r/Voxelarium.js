@@ -1,5 +1,5 @@
 
-import "./three.js/three.min.js"
+import THREE from "../three.loader.js"
 
 const attribs = ["position","uv"
 , "in_Color", "in_FaceColor", "in_Modulous"
