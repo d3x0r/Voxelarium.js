@@ -1,8 +1,8 @@
 /**
  * @author alteredq / http://alteredqualia.com/
  */
-
-import {
+import THREE from "../../three.loader.js";
+const {
 	AdditiveBlending,
 	LinearFilter,
 	RGBAFormat,
@@ -10,7 +10,7 @@ import {
 	UniformsUtils,
 	Vector2,
 	WebGLRenderTarget
-} from "../build/three.module.js";
+} = THREE;
 import { Pass } from "./Pass.js";
 import { CopyShader } from "./shaders/CopyShader.js";
 import { ConvolutionShader } from "./shaders/ConvolutionShader.js";

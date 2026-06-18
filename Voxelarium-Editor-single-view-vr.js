@@ -1,6 +1,6 @@
 ﻿"use strict";
 
-import * as THREE  from "./three.js/build/three.module.js"
+import THREE from "../three.loader.js"
 window.THREE = THREE;
 import {Voxelarium,glow} from "./Voxelarium-single-view.js"
 import {consts,Vector3Pool} from "./three.js/personalFill.js"

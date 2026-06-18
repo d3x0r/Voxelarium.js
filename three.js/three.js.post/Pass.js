@@ -1,8 +1,9 @@
-import {
+import THREE from "../../three.loader.js";
+const {
 	OrthographicCamera,
 	PlaneBufferGeometry,
 	Mesh
-} from "../build/three.module.js";
+} = THREE;
 
 function Pass() {
 

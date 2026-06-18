@@ -8,7 +8,7 @@
 		{ name: "Login Service",
 		  bin: "node",
 		  work: "node_modules/@d3x0r/user-database",
-		  args: ["--experimental-loader=sack.vfs/import.mjs", "userDbServer.mjs" ],
+		  args: ["--import", "@d3x0r/sack-gui/import", "userDbServer.mjs" ],
 		  restart: false,
 		  env: { PORT : 7500 },
 		},

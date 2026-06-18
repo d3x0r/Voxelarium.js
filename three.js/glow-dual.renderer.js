@@ -1,4 +1,4 @@
-import * as THREE from "./build/three.module.js"
+import THREE from "../three.loader.js"
 import {ShaderPass} from  "./three.js.post/ShaderPass.js"
 import {VerticalBlurShader} from  "./three.js.post/shaders/VerticalBlurShader.js"
 import {HorizontalBlurShader} from "./three.js.post/shaders/HorizontalBlurShader.js"

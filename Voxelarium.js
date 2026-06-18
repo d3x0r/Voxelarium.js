@@ -1,6 +1,6 @@
 import {Voxelarium} from "./src/Voxelarium.core.js"
-import {JSOX} from "/node_modules/jsox/lib/jsox.mjs"
-import config from "/config.jsox";
+import {JSOX} from "jsox"
+import config from "./config.jsox";
 
 
 const style = document.createElement( "link" );
@@ -64,7 +64,7 @@ if( typeof Voxelarium === "undefined" ){
     this.Voxelarium = {};
 //	var Voxelarium;
 }
-window.Voxelarium = Voxelarium;
+globalThis.Voxelarium = window.Voxelarium = Voxelarium;
 Object.assign( Voxelarium, { VERSION : "0.0.1",
 	  Settings : {
 	     VR : false,
@@ -81,7 +81,7 @@ if( typeof updateVoxelariumSettings === 'function' ){
 
 Object.freeze( Voxelarium.Settings );
 
-import * as THREE from "./three.js/build/three.module.js"
+import THREE from "./three.loader.js"
 
 import  "./three.js/personalFill.js"
 
@@ -89,7 +89,7 @@ import {db} from "./src/Voxelarium.db.js"
 
 
 // does a canned login form, and on successful login requests the service.
-import {requestService} from "/node_modules/@d3x0r/user-database-remote/requestService.js"
+import {requestService} from "@d3x0r/user-database-remote/service"
 
 requestService( "d3x0r.org", "Voxelarium(js)", (token)=>{
 	db.connect( token );

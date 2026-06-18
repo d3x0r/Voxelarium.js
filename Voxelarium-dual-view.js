@@ -90,7 +90,7 @@ if( typeof updateVoxelariumSettings === 'function' ){
 
 Object.freeze( Voxelarium.Settings );
 
-import * as THREE from "./three.js/build/three.module.js"
+import THREE from "../three.loader.js"
 
 import  "./three.js/personalFill.js"
 

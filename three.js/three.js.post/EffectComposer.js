@@ -2,7 +2,8 @@
  * @author alteredq / http://alteredqualia.com/
  */
 
-import {
+import THREE from "../../three.loader.js";
+const {
 	Clock,
 	LinearFilter,
 	Mesh,
@@ -11,7 +12,7 @@ import {
 	RGBAFormat,
 	Vector2,
 	WebGLRenderTarget
-} from "../build/three.module.js";
+} = THREE;
 import { CopyShader } from "./shaders/CopyShader.js";
 import { ShaderPass } from "./ShaderPass.js";
 import { MaskPass } from "./MaskPass.js";

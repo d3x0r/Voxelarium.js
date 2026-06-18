@@ -1,5 +1,5 @@
 
-import * as THREE from './build/three.module.js';
+import THREE from "../three.loader.js"
 
 
 var vector3Pool = [];

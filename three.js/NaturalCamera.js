@@ -1,7 +1,7 @@
 /**
  * @author d3x0r / https://github.com/d3x0r
  */
-import * as THREE from "./build/three.module.js"
+import THREE from "../three.loader.js"
 
 
 function controls( object, domElement ) {
