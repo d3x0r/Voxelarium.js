@@ -21,7 +21,7 @@ var selector = Voxelarium.selector = {
         currentAddRef = ref;
     },
     material : new THREE.LineBasicMaterial({ color:'white'
-        ,vertexColors: THREE.VertexColors
+        ,vertexColors: true
         ,linewidth:1 /* windows == 1 always */
         }),
     geometry : new THREE.BufferGeometry(),

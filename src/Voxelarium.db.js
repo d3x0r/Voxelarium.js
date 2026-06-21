@@ -1,6 +1,14 @@
 
 import {Voxelarium} from "./Voxelarium.core.js"
 
+const sack = await( await import( "@d3x0r/sack-gui" ).then( (module)=>{
+		return module.sack;
+	}).catch( ()=>{
+		return null;
+	})
+);
+
+const WS = ( sack )?sack.WebSocket.Client : WebSocket;
 
 import {JSOX} from "jsox"
 
@@ -11,8 +19,9 @@ const l = {
 }
 
 function makeSocket( addr, protocol ) {
+	console.log( "server:", addr );
 	try {
-	const ws = new WebSocket( addr, protocol
+	const ws = new WS( addr, protocol
 			,{
 				perMessageDeflate: false,
 				//ca : config.caRoot
@@ -80,7 +89,7 @@ class Db  {
             })
         },
 		loadSector( into ) {
-			console.log( "loadsomething:", into );
+			//console.log( "loadsomething:", into );
 			db.send( {op:"load", wid:this.id, pos:into.pos  } );	
 		},
 		storeSector( sector ) {
@@ -99,6 +108,8 @@ class Db  {
 	connect(  info ) {
 		console.log( "can use info?", info );
 		const addr = location.hostname;//(info.svc.addr.addr[0].family === "IPv4")?info.svc.addr.addr[0].address:"["+info.asvc.addr.addr[0].address+"]"
+		const zzzz = (location.protocol==="https:"?"wss://":"ws://") + addr + ":" + info.svc.addr.port  + "/" + (info.svc.key[0] + '/~'+ info.svc.key[1]) ;
+		console.log( "zzz would be", zzzz )
 		const ws = this.websocket = makeSocket( (location.protocol==="https:"?"wss://":"ws://") + addr + ":" + info.svc.addr.port  + "/" + (info.svc.key[0] + '/~'+ info.svc.key[1])  , "VOXDB" );
 		this.player.name = info.name;
 		l.serviceId = info.svc.key;
@@ -119,7 +130,10 @@ class Db  {
 	onOpen() {
 		//this.send( {op:"init", sid:l.serviceId } );
 	}
-	onClose() {
+	onClose(code,reason) {
+		const _code = sack?code:code.code;
+		const _reason = sack?reason:code.reason;
+		console.log( "Websocket closed. Code:", _code, "Reason:", _reason );
 		//this.send( {op:"init", sid:l.serviceId } );
 	}
 	init(cb,required) {
@@ -134,7 +148,7 @@ class Db  {
 		this.websocket.send( msg );		
 	}
 	handleMessage( evt ) {	
-		const msg = JSOX.parse( evt.data );
+		const msg = JSOX.parse( sack?evt:evt.data );
 		if( msg.op === "init" ) {
 			l.playerId = msg.id;
 			localStorage.setItem( "playerId", msg.id );

@@ -54,7 +54,7 @@ function controls( object, domElement ) {
 	this.voxelSelector = null;
 	this.clusters = null;
 	this.mouseRay = { n : new THREE.Vector3(), o: new THREE.Vector3() }
-	this.mouseClock = new THREE.Clock();
+	this.mouseClock = new THREE.Timer();
 	this.mouseEvents = [];
 	this.currentAddType = null;//Voxelarium.Voxels.types[2];
 	this.setDOM = (dom)=>{
@@ -100,6 +100,7 @@ function controls( object, domElement ) {
 	this.update = function() {
 		if( !scope.clusters )
 			return;
+		this.mouseClock.update( performance.now() );
 	if( Voxelarium.inventory && !Voxelarium.inventory.enabled ){
 
 				switch( scope.mode )
@@ -321,7 +322,7 @@ function onTouchCancel(event) {
 				inventory_geometryShader.depthTest = false;
 				inventory_geometryShader.depthWrite = false;
 				inventory_geometryShader.transparent = false;
-				inventory_geometryShader.vertexColors = THREE.VertexColors;
+				inventory_geometryShader.vertexColors = true;
 				inventory_geometryShader.map = Voxelarium.TextureAtlas.texture;
 				// lorentz transform uses 'mymap' for some reason?
 				//if( inventory_geometryShader.uniforms )

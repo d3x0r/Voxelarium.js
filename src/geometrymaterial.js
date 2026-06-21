@@ -1,362 +1,141 @@
-import * as THREE from "../three.js/build/three.module.js"
+import THREE from "../three.loader.js";
+// if this isn't used, leave it around, might want to switch later....
+import { MeshStandardNodeMaterial } from "three/webgpu";
+// if this isn't used, leave it around, might want to switch later....
+import { MeshPhongNodeMaterial } from "three/webgpu";
+import {
+    attribute, vec3, vec4, float,
+    mod, abs, pow, max, min, select, texture, uv,
+    uniform,
+} from "three/tsl";
+import { Voxelarium } from "./Voxelarium.core.js";
 
+// Phong-ish voxel material:
+//   - modulous edge highlight (2D basic-mesher or 3D simplex via auto-switch)
+//   - face / edge color blending
+//   - TextureAtlas sampling (when in_Flags.x set)
+//   - edge_only mode for the glow-pass scene
+// Lorentz/aberration vertex transform still lives in
+// Voxelarium-Editor-dual-view.js.
 
-Voxelarium.GeometryShader = function() {
-    return new THREE.ShaderMaterial( {
-	defines:{
-		USE_MAP:'',
-		USE_UV:'',
-	},
-	uniforms: {
-        edge_only : { type: "f", value : 0 },
-        map : { type : "t", value : null },
-        enableAberration : { value : 0 },
-        enableLorentz : { value : 0 },
-        enableContract : { value : 0 },
+// Reusable 1×1 placeholder so texture() has a real THREE.Texture at material
+// construction time, before TextureAtlas.init() has run. Atlas swap is done
+// later via `material.uniforms.map.value = atlasTexture`.
+const PLACEHOLDER_TEX = ( () => {
+    const data = new Uint8Array( [ 255, 0, 255, 255 ] );      // magenta = "not bound yet"
+    const t = new THREE.DataTexture( data, 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType );
+    t.needsUpdate = true;
+    return t;
+} )();
 
-        velocity1 : { value: new THREE.Vector3(0,0,0) },
-        velocity2 : { value: new THREE.Vector3(0,0,0) }		
-	},
-	side: THREE.DoubleSide,
-    transparent : true,
-     blending: THREE.NormalBlending,
-	vertexShader: `
+Voxelarium.GeometryShader = function () {
+    const m = new MeshStandardNodeMaterial( {
+        side: THREE.FrontSide,
+        roughness: 0.7,
+        metalness: 0.0,
+    } );
 
-    #include <common>
-    #include <uv_pars_vertex>
-    //#include <uv2_pars_vertex>
-    //#include <envmap_pars_vertex>
-    #include <color_pars_vertex>
-    #include <morphtarget_pars_vertex>
-    #include <skinning_pars_vertex>
-    #include <logdepthbuf_pars_vertex>
-    #include <clipping_planes_pars_vertex>
+    const inColor     = attribute( "in_Color" );      // vec4 unorm: edge color
+    const inFaceColor = attribute( "in_FaceColor" );  // vec4 unorm: face center color
+    const inModulous  = attribute( "in_Modulous" );   // vec3 float: per-vertex UV in grid
+    const inPow       = attribute( "in_Pow" );        // float: edge-falloff exponent
+    const inFlags     = attribute( "in_Flags" );      // vec4 unorm: [useTex, flat, decal, _]
 
-    attribute  vec4 in_Color;
-    attribute  vec4 in_FaceColor;
-    attribute  float in_Pow;
+    const edgeOnly  = uniform( 0 );                                       // toggled per-frame for glow pass
+    let atlasTexture = PLACEHOLDER_TEX;
+    const atlasNode = texture( atlasTexture, uv() );
 
-    attribute  float in_use_texture;
-    attribute  float in_flat_color;
-    attribute  float in_decal_texture;
+    // --- modulous edge math (2D — basic mesher only for now) ----------------
+    // When smooth mesher comes back online, re-add a `simplex` attribute and
+    // restore the hasSimplex selector for 3D modulous. WebGPU's 8-buffer cap
+    // means something else has to drop in trade — natural candidate is
+    // packing in_Pow into a spare byte of in_Flags.
+    const half = float( 0.5 ), one = float( 1 ), four = float( 4 ), qtr = float( 0.25 );
 
-    attribute  vec2 in_Modulous;
-    varying vec4 ex_Color;
-    varying vec2 ex_texCoord;
-    varying float ex_Dot;
-    varying  float ex_Pow;
-    varying  float ex_Pow2;
-    varying float vDepth;
-    varying float ex_use_texture;
-    varying float ex_flat_color;
-    varying float ex_decal_texture;
-    varying vec4 ex_FaceColor;
-    #define EPSILON 1e-6
-    varying float T;
+    const ma = mod( inModulous.x.add( half ), one ).sub( half );
+    const mb = mod( inModulous.y.add( half ), one ).sub( half );
 
-    uniform float time;
-    uniform vec3 velocity1;
-    uniform vec3 velocity2;
-    uniform int enableAberration;
-    uniform int enableLorentz;
-    uniform int enableContract;
-    const float C=1.0;
+    const ea = pow( abs( qtr.sub( ma.mul( ma ) ).mul( four ) ), inPow );
+    const eb = pow( abs( qtr.sub( mb.mul( mb ) ).mul( four ) ), inPow );
 
-    vec3 aberration( vec3 X, vec3 Vo, vec3 Xo ){
+    const sum = ea.add( eb );
+    const g   = min( one, sum );                                          // 0 face-center → 1 edge
+    const h   = max( sum.sub( one ), float( 0 ) ).div( float( 3 ) );
 
-        if( enableAberration == 0 || Vo.x == 1.0 ) {
-            return X+Xo;
-        }
-        vec3 Xr;// = vec3();
-        float delx = X.x-Xo.x;
-        float dely = X.y-Xo.y;
-        float delz = X.z-Xo.z;
-        float len2 = delx*delx+dely*dely+delz*delz;
-        float Vlen2 = Vo.x*Vo.x+Vo.y*Vo.y+Vo.z*Vo.z;
-        float Vdot = delx * Vo.x + dely * Vo.y + delz * Vo.z;
-        vec3 Vcrs = vec3(  delz*Vo.y-dely*Vo.z, delx*Vo.z-delz*Vo.x, dely*Vo.x-delx*Vo.y );
-        if( len2 < 0.0000001 || Vlen2 < 0.000001) {
-            // not far enough away to change...
-            Xr =  Xo+X;
-        } else {
-            float len = sqrt(len2);
-            float Vlen = sqrt(Vlen2);
-            float norm = Vlen*len;
-             //const vAng = acos( Vo.x/Vlen ) * (Vo.y<0?1:-1);
-             //console.log( "velocity angle:", vAng, "from", Vlen );
-            float CosVDot = Vdot/(norm);
-            float baseAng = acos( CosVDot );
-            float delAng = acos( ( CosVDot + Vlen/C ) 
-                    / ( 1.0 + Vlen/C * CosVDot ) )-baseAng;
-    
-            if( abs(delAng) < 0.00000001 ) {
-                Xr=Xo+X;
-                return Xr;
-            }
-            float c = cos(delAng);
-            float s = sin(delAng);
-            float n = sqrt( Vcrs.x*Vcrs.x+Vcrs.y*Vcrs.y+Vcrs.z*Vcrs.z);
-            if( n < 0.000000001 )
-            {
-                Xr=Xo+X;
-                return Xr;
-            }
-            float qx = Vcrs.x/n;
-            float qy = Vcrs.y/n;
-            float qz = Vcrs.z/n;
-    
-            float vx = delx , vy = dely , vz = delz;
-    
-            float dot =  (1.0-c)*((qx * vx ) + (qy*vy)+(qz*vz));
-            Xr.x = Xo.x + vx*c + s*(qy * vz - qz * vy) + qx * dot;
-            Xr.y = Xo.y + vy*c + s*(qz * vx - qx * vz) + qy * dot;
-            Xr.z = Xo.z + vz*c + s*(qx * vy - qy * vx) + qz * dot;
-            
-    /*
-            const lnQ = new lnQuat( delAng, Vcrs ); // normalizes vector
-            const delVec = {x:delx, y:dely, z:delz };
-            const newDel = lnQ.apply( delVec )
-    
-            Xr.x = Xo.x + newDel.x;
-            Xr.y = Xo.y + newDel.y;
-            Xr.z = Xo.z + newDel.z;
-    */
-        }
-        return Xr;
+    // white tint matches the brightest channel of the edge color.
+    const maxC  = max( max( inColor.x, inColor.y ), inColor.z );
+    const white = vec3( maxC );
+
+    // diffuse =   faceColor.a * (1-g) * faceColor.rgb
+    //         + h * (white - faceColor.rgb)
+    //         + g * inColor.rgb
+    const oneG  = one.sub( g );
+    const term1 = inFaceColor.w.mul( oneG ).mul( inFaceColor.xyz );
+    const term2 = h.mul( white.sub( inFaceColor.xyz ) );
+    const term3 = g.mul( inColor.xyz );
+    const modulousRGB   = term1.add( term2 ).add( term3 );
+    const modulousAlpha = oneG.mul( inFaceColor.w ).add( g.mul( inColor.w ) );
+
+    // --- flag branch (texture > flat-test > modulous) -----------------------
+    const useTex = inFlags.x.greaterThan( half );
+    const isFlat = inFlags.y.greaterThan( half );
+    // const useDecal = inFlags.z.greaterThan( half );   // TODO decal layering
+
+    const flatRGB = vec3( 1, 0, 1 );
+
+    // --- edge_only override (glow pass) -------------------------------------
+    const edgeOnlyMode = edgeOnly.greaterThan( half );
+    const edgeOnlyRGB  = g.mul( inColor.xyz );
+    const edgeOnlyA    = g.mul( inColor.w );
+
+    function applyMaterialNodes() {
+        const branchRGB = select( useTex, atlasNode.rgb, select( isFlat, flatRGB, modulousRGB ) );
+        const branchA   = select( useTex, atlasNode.a,   select( isFlat, one,     modulousAlpha ) );
+
+        m.colorNode   = select( edgeOnlyMode, edgeOnlyRGB, branchRGB );
+        m.opacityNode = select( edgeOnlyMode, edgeOnlyA,   branchA   );
     }
 
-    vec3 hsv2rgb(vec3 c)
-    {
-        vec4 K = vec4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);
-        vec3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);
-        return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);
+    applyMaterialNodes();
+    m.transparent = true;
+
+    function setAtlasTexture( value ) {
+        atlasTexture = value || PLACEHOLDER_TEX;
+        atlasNode.value = atlasTexture;
+        m.userData.atlasNode = atlasNode;
+        applyMaterialNodes();
+        m.needsUpdate = true;
     }
 
-    varying  vec2 ex_Modulous;
+    const mapUniform = {};
+    Object.defineProperty( mapUniform, "value", {
+        get() {
+            return atlasTexture;
+        },
+        set( value ) {
+            setAtlasTexture( value );
+        },
+    } );
 
-    varying vec4 fe_normal, light_dir, eye_vec, lookat;
-    //const float PI =  3.14159265;
+    Object.defineProperty( m, "map", {
+        configurable: true,
+        get() {
+            return atlasTexture;
+        },
+        set( value ) {
+            setAtlasTexture( value );
+        },
+    } );
 
-    void main() {
+    // External handles for runtime mutation. Callers do:
+    //   material.uniforms.edge_only.value = 1;            // toggle glow pass
+    //   material.uniforms.map.value = atlasTexture;       // bind real atlas
+    m.userData.edgeOnly = edgeOnly;
+    m.userData.atlasNode = atlasNode;
+    m.uniforms = {
+        edge_only: edgeOnly,
+        map:       mapUniform,
+    };
 
-    	#include <uv_vertex>
-    	//#include <uv2_vertex>
-    	#include <color_vertex>
-    	#include <skinbase_vertex>
-
-    	#ifdef USE_ENVMAP
-
-    	#include <beginnormal_vertex>
-    	#include <morphnormal_vertex>
-    	#include <skinnormal_vertex>
-    	#include <defaultnormal_vertex>
-
-    	#endif
-
-    	#include <begin_vertex>
-    	#include <morphtarget_vertex>
-    	#include <skinning_vertex>
-        mat3 rotmat = mat3( modelViewMatrix );
-        vec3 realVel = (rotmat * (velocity2+ velocity1)/2.0 );
-        vec3 startPos = (modelViewMatrix * vec4( position, 1.0 )).xyz;
-		float g1= (1.0-sqrt(1.0-velocity1.x/(2.0-velocity1.x))); // goodish (best)
-		//float g1= 1.0-sqrt(1.0-velocity1.x*velocity1.x);  // also goodish
-		//float g1= sqrt( 1.0-(velocity1.x-1.0)*(velocity1.x-1.0) ); // bad (contracts too much. (forward circle)
-		//float g1= sqrt(1.0-sqrt(1.0-velocity1.x*velocity1.x)); // 
-		//float g1= velocity1.x; // bad (contracts too much at high V)
-		//float g1= (1.0-(1.0-velocity1.x/(2.0-velocity1.x))); //bad(contracts too much at high V)
-		//float g1= g0*g0;
-		if( enableContract > 0 )
-        startPos = startPos - realVel*(dot( startPos,realVel)*g1) ;
-        T=0.0;
-        if( enableLorentz > 0 ) {
-
-            // move position to real position, camera is then at (0,0,0)
-            vec3 realVel2 = (rotmat *  velocity2 );
-            vec3 delpos = startPos;
-            vec3 tmp = delpos - realVel2*time;
-            float A = time*time*C*C - dot(tmp,tmp);
-            float B = time*C*C + dot(realVel, tmp );
-            float D = C*C-dot(realVel,realVel);
-            if( abs(D) < 0.00000001 ) T = B/(2.0*A);
-            else T = (sqrt( B*B - D*A ) + B)/D;
-            vec3 real_position = startPos + T*realVel;
-            //vec3 real_position = startPos;
-            //gl_Position = projectionMatrix * vec4( real_position, 1.0 );
-            vec3 abb_pos = aberration( real_position, -realVel2, vec3(0) );
-            gl_Position = projectionMatrix * vec4( abb_pos, 1.0 );
-        } else if( enableAberration > 0 ) {
-            mat3 rotmat = mat3( modelViewMatrix );
-            vec3 realVel2 = (rotmat *  velocity2 );
-
-            vec3 abb_pos = aberration( startPos, -realVel2, vec3(0) );
-            gl_Position = projectionMatrix * vec4( abb_pos, 1.0 );
-        } else {
-            #include <project_vertex>
-        }
-        
-        #include <logdepthbuf_vertex>
-
-    	#include <worldpos_vertex>
-    	#include <clipping_planes_vertex>
-    	//#include <envmap_vertex>
-
-
-{
-        ex_texCoord = uv;
-        ex_Color.rgb = hsv2rgb(vec3(mod(-T,3.0)/3.0+0.3,1.0,1.0));
-			ex_Color.a = 1.0;
-        //in_Color;
-        ex_FaceColor = in_FaceColor;
-        ex_FaceColor.rgb = hsv2rgb(vec3(mod(-T,3.0)/3.0+0.3,1.0,0.8));
-			ex_FaceColor.a = 0.3;
-
-        //normal = normalMatrix * normal;
-
-        //dottmp = dot( normal, vec3( 0.0, 1.0, 0.0 ) );
-        //dottmpright = dot( normal, vec3( 1.0, 0.0, 0.0 ) );
-
-        ex_Pow = in_Pow;// * (/*sqrt/(1.0-dottmpright*dottmpright));
-        ex_Pow2 = in_Pow;// * (/*sqrt/(1.0-dottmp*dottmp));
-
-        ex_use_texture = in_use_texture;
-        ex_flat_color = in_flat_color;
-        ex_Modulous = in_Modulous;
-}
-
-    }
-    `,
-fragmentShader:`
-    uniform vec3 diffuse;
-    uniform float opacity;
-    varying float T;
-    #ifndef FLAT_SHADED
-
-    	varying vec3 vNormal;
-
-    #endif
-
-    #include <common>
-    #include <uv_pars_fragment>
-    #include <color_pars_fragment>
-    //#include <uv2_pars_fragment>
-    #include <map_pars_fragment>
-    #include <alphamap_pars_fragment>
-    #include <aomap_pars_fragment>
-    //#include <envmap_pars_fragment>
-    #include <fog_pars_fragment>
-    #include <specularmap_pars_fragment>
-    #include <logdepthbuf_pars_fragment>
-    #include <clipping_planes_pars_fragment>
-
-    varying vec2 ex_texCoord;
-    varying vec4 ex_Color;
-
-    varying float ex_Pow;
-    varying float ex_Pow2;
-    varying float ex_use_texture;
-    varying float ex_flat_color;
-    varying vec2 ex_Modulous;
-    varying vec4 ex_FaceColor;
-    //uniform sampler2D tex;
-    uniform float edge_only;
-
-    uniform float logDepthBufFC;
-    varying float vFragDepth;
-
-    void main() {
-
-    	#include <clipping_planes_fragment>
-
-    	vec4 diffuseColor = vec4( diffuse, opacity );
-
-    	#include <logdepthbuf_fragment>
-    	#include <map_fragment>
-    	#include <color_fragment>
-    	#include <alphamap_fragment>
-    	#include <alphatest_fragment>
-    	#include <specularmap_fragment>
-
-
-
-        //if(2.0 > 1.0)
-        {
-                if( ex_use_texture > 0.5 )
-                {
-			
-                    if( edge_only > 0.5 )
-                        diffuseColor = vec4(1.0);
-                    else
-                        diffuseColor = vec4(  texture2D( map, ex_texCoord ).rgb, 1.0 );
-                      //  diffuseColor = vec4( ex_texCoord, texture2D( map, ex_texCoord ).r, 1.0 );
-                    //diffuseColor =vec4(ex_texCoord.x,ex_texCoord.y,0,1);// ex_Color;
-                }
-                else if( ex_flat_color > 0.5 )
-                {
-                    diffuseColor =vec4(1,0,1,1);// ex_Color;
-                }
-                else
-                {
-                    float a = mod(ex_Modulous.x +0.5, 1.0 )-0.5;
-                    float b = mod(ex_Modulous.y +0.5, 1.0 )-0.5;
-
-                    float g;
-                    float h;
-                    vec3 white;
-                    a = 4.0*(0.25-a*a);
-                    b = 4.0*(0.25-b*b);
-                    a = pow( abs(a), ex_Pow );
-                    b = pow( abs(b), ex_Pow2 );
-
-                 //g = pow( ( max(a,b)),in_Pow);
-                    //h = pow( ( a*b),in_Pow/4);
-                    g = min(1.0,b+a);
-                    h = max((b+a)-1.0,0.0)/3.0;
-                    white = vec3(1.0,1.0,1.0) * max(ex_Color.r,max(ex_Color.g,ex_Color.b));
-                    //	diffuseColor = vec4( h * white + (g * ex_Color.rgb), ex_Color.a ) ;
-                    //  diffuseColor = vec4( g * ex_Color.rgb, ex_Color.a ) ;
-                    if( edge_only > 0.5 )
-                         diffuseColor = vec4( h* ( white - ex_FaceColor.rgb )+ (g* ex_Color.rgb), (g * ex_Color.a) ) ;
-                    else
-                         diffuseColor = vec4( ex_FaceColor.a*(1.0-g)*ex_FaceColor.rgb + h* ( white - ex_FaceColor.rgb ) + (g* ex_Color.rgb), (1.0-g)*ex_FaceColor.a + (g * ex_Color.a) ) ;
-                    //diffuseColor = vec4( (1.0-g)*ex_FaceColor.rgb + h* ( white - ex_FaceColor.rgb )+ (g* ex_Color.rgb), (1.0-g)*ex_FaceColor.a + (g * ex_Color.a) ) ;
-                    //diffuseColor = vec4(g,h,1,1);
-                    //diffuseColor = ex_Color;
-                }
-        }
-
-
-    	ReflectedLight reflectedLight;
-    	reflectedLight.directDiffuse = vec3( 0.0 );
-    	reflectedLight.directSpecular = vec3( 0.0 );
-    	reflectedLight.indirectDiffuse = diffuseColor.rgb;
-    	reflectedLight.indirectSpecular = vec3( 0.0 );
-
-    	#include <aomap_fragment>
-
-    	vec3 outgoingLight = reflectedLight.indirectDiffuse;
-
-    	//#include <envmap_fragment>
-
-    	gl_FragColor = diffuseColor;//vec4( outgoingLight, diffuseColor.a );
-
-    	#include <premultiplied_alpha_fragment>
-    	#include <tonemapping_fragment>
-    	#include <encodings_fragment>
-    	#include <fog_fragment>
-
-    }
-    `
-} );
-
-/*
-#if !MORE_ROUNDED
-              g = sqrt((a*a+b*b)/2);
-              h = pow(g,200.0) * 0.5;  // up to 600 even works...
-              g = pow( ( max(a,b)),400);
-              h = (g+h);
-              gl_FragColor = vec4( h * in_Color.rgb, in_Color.a ) ;
-#else
-*/
-
-}
+    return m;
+};

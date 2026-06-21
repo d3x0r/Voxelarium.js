@@ -1,4 +1,5 @@
-import {
+import THREE from "../../three.loader.js";
+const{
 	BufferGeometry,
 	FileLoader,
 	Float32BufferAttribute,
@@ -13,7 +14,7 @@ import {
 	PointsMaterial,
 	Vector3,
 	Color
-} from '../../build/three.module.js';
+}= THREE;
 
 // o object_name | g group_name
 const _object_pattern = /^[og]\s*(.+)?/;

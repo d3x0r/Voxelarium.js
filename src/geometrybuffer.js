@@ -7,20 +7,22 @@ const attribs = ["position","uv"
 , "in_use_texture", "in_decal_texture", "in_face_index"
 , "copies" /*internal*/, "types1", "types2", "typeDelta"
 , "simplex"
-];  
-const attrib_bytes =     [4,4, 1,1,4, 4,4, 1,1,1,4 , 1,2,2,4 ,4]
-const attrib_sizes =     [3,2, 4,4,3, 3,1, 1,1,1,3 , 1,3,3,3 ,3] // counts really
-const attrib_normalize = [false,false, true,true,0, true,0, 0,1,0,0, 0,0,0,0 ,0]
+, "in_Flags"          // packed unorm8x4: [use_texture, flat_color, decal_texture, _spare]
+];
+const attrib_bytes =     [4,4, 1,1,4, 4,4, 1,1,1,4 , 1,2,2,4 ,4 , 1]
+const attrib_sizes =     [3,2, 4,4,3, 3,1, 1,1,1,1 , 1,3,3,3 ,3 , 4] // counts really
+const attrib_normalize = [false,false, true,true,false, false,false, false,false,false,false, false,false,false,false ,false , true]
 const attrib_buftype = [Float32Array,Float32Array
     ,Uint8Array,Uint8Array,Float32Array
     ,Float32Array,Float32Array
     , Uint8Array,Uint8Array, Uint8Array, Uint32Array
     , Uint8Array, Uint16Array, Uint16Array, Float32Array
-   , Float32Array ]
+   , Float32Array
+   , Uint8Array ]
 
-THREE.GridGeometryBuffer = GeometryBuffer;
+//THREE.GridGeometryBuffer = GeometryBuffer;
 
-function GeometryBuffer() {
+export function GridGeometryBuffer() {
     var buffer = {};
      buffer.geometry = new THREE.BufferGeometry();
 
@@ -38,8 +40,9 @@ function GeometryBuffer() {
     buffer.in_use_texture = new Uint8Array( [] );
     buffer.in_flat_color = new Uint8Array( [] );
     buffer.in_decal_texture = new Uint8Array( [] );
-    buffer.in_Modulous = new Int8Array( [] );
+    buffer.in_Modulous = new Float32Array( [] );  // must match attrib_buftype[4]
     buffer.in_face_index = new Uint32Array( [] );
+    buffer.in_Flags = new Uint8Array( [] );
 
     buffer.copies       = new Uint8Array( [] );
     buffer.types1 = new Uint16Array( [] );
@@ -59,56 +62,78 @@ function GeometryBuffer() {
         this.usedFaces = 0;
     }
 
+    // WebGPU vertex formats don't allow Uint8x1, Int8x3, Uint16x3, etc.
+    // Only attach attributes whose (type, size) maps to a real WebGPU format.
+    // The skipped ones still live on `buffer.*` for CPU-side use.
+    // WebGPU caps at 8 vertex buffers per pipeline; one buffer per attribute
+    // in three.js. Keep this set ≤ 8 (in_face_index is the index, not counted).
+    // `simplex` + `typeDelta` left out: smooth mesher path is dormant.
+    const wgpuSafe = new Set( [
+        "position", "uv", "normal",
+        "in_Color", "in_FaceColor", "in_Pow", "in_Modulous",
+        "in_Flags",
+        "in_face_index",
+    ] );
     attribs.forEach( (att,index)=>{
-	if( att === "copies" ) return;
-      buffer.geometry.setAttribute( att, new THREE.BufferAttribute( buffer[att], attrib_sizes[index], attrib_normalize[index] ))
-    })
+        if ( att === "copies" ) return;
+        if ( !wgpuSafe.has( att ) ) return;
+        buffer.geometry.setAttribute( att, new THREE.BufferAttribute( buffer[att], attrib_sizes[index], attrib_normalize[index] ) );
+    } );
+    // geometry.index intentionally NOT set here — markDirty assigns it only
+    // when usedFaces > 0 (the smooth mesher uses addFace; the basic mesher
+    // emits non-indexed triangles via addPoint).
 
-    buffer.geometry.index = buffer.geometry.getAttribute( "in_face_index" );
-
-
-     buffer.expand = function() {
-         var newbuf;
-         this.available = ( this.available + 1 ) * 2;
-
-          attribs.forEach( (att,index)=>{
-		if( att === "in_face_index") return;
-		newbuf =   new attrib_buftype[index]( new ArrayBuffer( this.available * ( attrib_bytes[index] * attrib_sizes[index] ) ) );
-		newbuf.set( buffer[att] );
-            	buffer[att] = newbuf;
-            // need new subarrays.
-            if( att === "normal" ) {
-                for( var p of this.resultedPoints ) p.normalBuffer = newbuf.subarray(p.id*3, p.id*3+3);
+    buffer.expand = function () {
+        var newbuf;
+        this.available = (this.available + 1) * 2;
+        attribs.forEach( (att, index) => {
+            if ( att === "in_face_index" ) return;
+            newbuf = new attrib_buftype[index](
+                new ArrayBuffer( this.available * ( attrib_bytes[index] * attrib_sizes[index] ) )
+            );
+            newbuf.set( buffer[att] );
+            buffer[att] = newbuf;
+            if ( att === "normal" ) {
+                for ( var p of this.resultedPoints ) p.normalBuffer = newbuf.subarray( p.id * 3, p.id * 3 + 3 );
             }
-            if( att === "position" ) {
-                for( var p of this.resultedPoints ) p.vertBuffer = newbuf.subarray(p.id*3, p.id*3+3);
+            if ( att === "position" ) {
+                for ( var p of this.resultedPoints ) p.vertBuffer = newbuf.subarray( p.id * 3, p.id * 3 + 3 );
             }
-          })
-     };
+        } );
+    };
 
-     buffer.expandFaces = function() {
+    buffer.expandFaces = function () {
         var newbuf;
         this.availableFaces = ( this.availableFaces + 1 ) * 2;
-
-        newbuf =   new attrib_buftype[10]( new ArrayBuffer( this.availableFaces * ( attrib_bytes[10] * attrib_sizes[10] ) ) );
+        newbuf = new attrib_buftype[10]( new ArrayBuffer( this.availableFaces * ( attrib_bytes[10] * attrib_sizes[10] ) ) );
         newbuf.set( buffer.in_face_index );
         buffer.in_face_index = newbuf;
     };
 
+    // usedFaces counts indices, not triangles (addFace increments it 3 times per face).
     buffer.markDirty = function () {
-
-         attribs.forEach( (att)=>{
-		if( att === "copies" ) return;
-             var attrib = this.geometry.getAttribute(att);
-             attrib.needsUpdate = true;
-             attrib.array = buffer[att];
-            if( att === "in_face_index")
-                attrib.count = buffer.usedFaces;
-             else
-                attrib.count = buffer.used;
-         })
-         //console.log( "dirty", this.geometry.attributes );
-     }
+        const indexed = this.usedFaces > 0;
+        attribs.forEach( (att, index) => {
+            if ( att === "copies" ) return;
+            if ( !wgpuSafe.has( att ) && att !== "in_face_index" ) return;
+            if ( att === "in_face_index" && !indexed ) return;   // non-indexed: skip the empty index attr
+            let attrib = this.geometry.getAttribute( att );
+            // expand() swapped the typed array — install a fresh BufferAttribute
+            if ( !attrib || attrib.array !== buffer[att] ) {
+                attrib = new THREE.BufferAttribute( buffer[att], attrib_sizes[index], attrib_normalize[index] );
+                this.geometry.setAttribute( att, attrib );
+                if ( att === "in_face_index" ) this.geometry.index = attrib;
+            } else {
+                attrib.needsUpdate = true;
+            }
+        } );
+        if ( indexed ) {
+            this.geometry.setDrawRange( 0, this.usedFaces );
+        } else {
+            this.geometry.index = null;
+            this.geometry.setDrawRange( 0, this.used );
+        }
+    };
 
      buffer.addPoint = function( v, t, tBase, c, fc, n, p, ut, flat, dt, mod, type1, type2, typeDelta ) {
          if( this.used >= this.available )
@@ -124,33 +149,40 @@ function GeometryBuffer() {
             this.uv[u2+0] = 0;
             this.uv[u2+1] = 0;
         }
-	this.copies[this.used] = 0;
-        this.position[u3 + 0 ] = v[0];
-        this.position[u3 + 1 ] = v[1]
-        this.position[u3 + 2 ] = v[2]
+        this.copies[this.used] = 0;
+
+        this.position[u3 + 0 ] = v.x;
+        this.position[u3 + 1 ] = v.y
+        this.position[u3 + 2 ] = v.z
+
         if( c ) {
-        this.in_Color[u4 + 0 ] = c[0];
-        this.in_Color[u4 + 1 ] = c[1];
-        this.in_Color[u4 + 2 ] = c[2];
-        this.in_Color[u4 + 3 ] = c[3]; }
+	        this.in_Color[u4 + 0 ] = c.z*255;
+   	     this.in_Color[u4 + 1 ] = c.y*255;
+      	  this.in_Color[u4 + 2 ] = c.x*255;
+	        this.in_Color[u4 + 3 ] = c.w*255; }
 
         if( fc ) {
-        this.in_FaceColor[u4 + 0 ] = fc[0];
-        this.in_FaceColor[u4 + 1 ] = fc[1];
-        this.in_FaceColor[u4 + 2 ] = fc[2];
-        this.in_FaceColor[u4 + 3 ] = fc[3]; }
+        this.in_FaceColor[u4 + 0 ] = fc.w*255;
+        this.in_FaceColor[u4 + 1 ] = fc.z*255;
+        this.in_FaceColor[u4 + 2 ] = fc.y*255;
+        this.in_FaceColor[u4 + 3 ] = fc.x*255; }
 
-        this.normal[u3 + 0] = n?n[0]:0;
-        this.normal[u3 + 1] = n?n[1]:0;
-        this.normal[u3 + 2] = n?n[2]:1;
+        this.normal[u3 + 0] = n?n.x:0;
+        this.normal[u3 + 1] = n?n.y:0;
+        this.normal[u3 + 2] = n?n.z:1;
 
         this.in_Pow[ this.used ] = p;
         this.in_use_texture[ this.used ] = ut;
-        this.in_flat_color[this.used] = flat;
-        this.in_decal_texture[this.used] = dt;
+        this.in_flat_color[ this.used ] = flat;
+        this.in_decal_texture[ this.used ] = dt;
+        // Packed copy for GPU upload (single legal-format attribute).
+        this.in_Flags[u4 + 0] = ut   ? 255 : 0;
+        this.in_Flags[u4 + 1] = flat ? 255 : 0;
+        this.in_Flags[u4 + 2] = dt   ? 255 : 0;
+        this.in_Flags[u4 + 3] = 0;
         this.in_Modulous[u3 + 0] = mod[0];
         this.in_Modulous[u3 + 1] = mod[1];
-        this.in_Modulous[u3 + 2] = mod[2];
+        this.in_Modulous[u3 + 2] = 0;//mod.z;
 
         let result = {
             id:this.used++,
@@ -433,4 +465,3 @@ function updatePosition() {
 }
 
 
-export { GeometryBuffer }

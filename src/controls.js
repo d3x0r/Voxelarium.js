@@ -4,20 +4,20 @@ import {db} from "./Voxelarium.db.js"
 
 function controls( object, domElement ) {
 
-	return ;
 
-		this.object = object;
+	this.object = object;
 	var scope = this;
 	let mode = 0; // default to game cursor
 	this.domElement = domElement ;
 	this.camera = null;
 
 	this.nameEntryField = document.getElementById( 'playerNameEntry' );
+	if( this.nameEntryField ) {
 	this.nameEntryField.style.fontSize = "1%";
 	this.nameEntryField.style.border = "none";
 	this.nameEntryField.style.width = 0;
 	this.nameEntryField.value = db.player.name;
-        db.player.on( "name", (name) =>{
+   db.player.on( "name", (name) =>{
 		scope.nameEntryField.value = db.player.name;
 		if( lockInput )
 			lockInput( scope.nameEntryField.value, scope.nameEntryField.selectionStart );
@@ -29,7 +29,8 @@ function controls( object, domElement ) {
 			lockInput( scope.nameEntryField.value, scope.nameEntryField.selectionStart );
 		 
 	});
-        function checkCursor() {
+	}
+   function checkCursor() {
 		if( lockInput ) {
 	        	const isAt = scope.nameEntryField.selectionStart;
         	        if( isAt != wasAt ) {
@@ -44,7 +45,7 @@ function controls( object, domElement ) {
 	this.voxelSelector = null;
 	this.clusters = null;
 	this.mouseRay = { n : consts.Vector3Zero.clone(), o: new THREE.Vector3().delete() }
-	this.mouseClock = new THREE.Clock();
+	this.mouseClock = new THREE.Timer();
 	this.mouseEvents = [];
 	this.setDOM = (dom)=>{
 	scope.domElement = dom;
@@ -87,6 +88,7 @@ function controls( object, domElement ) {
 	mode = mode_;
 	}
 	this.update = function(delta) {
+		this.mouseClock.update( performance.now() );
 		switch( mode ) {
 		case 0:
 			Voxelarium.controls.game.update(delta);
@@ -186,7 +188,7 @@ function onTouchCancel(event) {
 
 		}
 	function onKeyUp( event ) {
-		if( event.target !== scope.domElement ){
+		if( event.target && ( event.target !== scope.domElement  ) ){
 			return
 		}
 		if( event.keyCode === 9 ) {
@@ -213,7 +215,8 @@ function onTouchCancel(event) {
 	}
 
 	function onKeyDown( event ) {
-		if( event.target !== scope.domElement ){
+		//console.log( "key Down:", event, event.target, scope.domElement );
+		if( event.target && ( event.target !== scope.domElement ) ){
 			return
 		}
 

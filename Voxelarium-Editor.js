@@ -1,11 +1,16 @@
 "use strict";
 
-import THREE from "../three.loader.js"
+import THREE from "./three.loader.js"
 window.THREE = THREE;
 import {Voxelarium,glow} from "./Voxelarium.js"
 import {consts,Vector3Pool} from "./three.js/personalFill.js"
 import {myPerspective} from './three.js/my_perspective.js'
 import {SmoothMesher} from './src/mesher.smooth.js'
+
+import {controls as oControls } from "./three.js/orbit_controls.js"
+import {controls as nControls } from "./three.js/NaturalCamera.js"
+import {controls as gControls } from "./three.js/gameMouse.js"
+import {controls as coreControls } from "./src/controls.js"
 
 //var words1 = voxelUniverse.createTextCluster( "Hello World" );
 //var glow = require( './glow.renderer.js' );
@@ -40,7 +45,7 @@ var head;
 	var tests = [];
 	var clusters = [];
 
-var screen = { width:window.innerWidth, height:window.innerHeight };
+//var screen = { width:window.innerWidth, height:window.innerHeight };
 
 //const totalUnit = Math.PI/(2*60);
 //const unit = totalUnit;
@@ -126,8 +131,13 @@ function setupViveControls( scene ) {
 
 }
 
+function updateVoxelariumSettings() {
+Voxelarium.Settings.use_basic_material = true;
+}
+globalThis.updateVoxelariumSettings = updateVoxelariumSettings;
+
 var status_line;
-	function init() {
+	async function init() {
 
 	if( !sceneRoot )
 		sceneRoot = new THREE.Scene();
@@ -148,21 +158,80 @@ var status_line;
 	//	light = new THREE.PointLight( 0xffFFFF, 1, 10000 );
 	//	light.position.set( 0, 0, 1000 );
   //		scene.add( light );
+		camera = Voxelarium.camera = new THREE.PerspectiveCamera( 90, window.innerWidth / window.innerHeight, 0.001, 10000 );
+		myPerspective( Voxelarium.camera.projectionMatrix, 90, window.innerWidth / window.innerHeight, 0.01, 10000 );
 
-		camera = Voxelarium.camera;
+		Voxelarium.controls.orbit = new oControls(Voxelarium.camera);
+		Voxelarium.controls.natural = new nControls(Voxelarium.camera);
+		Voxelarium.controls.game = new gControls(Voxelarium.camera);
+		Voxelarium.controls.core = new coreControls(Voxelarium.camera);
+		
 		if( !Voxelarium.Settings.VR ) {
 
-			renderer = new THREE.WebGLRenderer();
-                        renderer.autoClear = false;
-			renderer.setSize( window.innerWidth, window.innerHeight );
+//			renderer = new THREE.WebGLRenderer();
+			const canvas = document.createElement( "canvas" );
+			console.log( "dom element created:", canvas, canvas.addEventListener );
+			renderer = new THREE.WebGPURenderer( { canvas
+						, alpha:!canvas.r
+						//, antialias:true 
+					});
+			const element = renderer.domelement || canvas;
+			const ctx = element.getContext("webgpu");
+			const a = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+			const device = a && (await a.requestDevice());
+			
+
+			//ctx.configure( { device, 
+			//		format: 'bgra8unorm', // Set color format to BGRA 
+			//		alphaMode: 'premultiplied',
+			//	  } );
+			//console.log( "Renderer created:", renderer, "ctx:", ctx, "device:", device );
+			await renderer.init( {device, canvas, context:ctx} ).then( ()=>{
+				//renderer.setSize( window.innerWidth, window.innerHeight );
+				console.log( "Setting clear color.." );
+
+				renderer.setClearColor( 0, 0.2 );
+				if( Voxelarium.Settings.use_basic_material ) {
+					renderer.autoClear = false;
+					renderer.autoClearColor = false;
+					renderer.autoClearDepth = false;
+				}
+				//renderer.setClearColor( 0x300000 );
+				//renderer.setClearAlpha( 0 );
+				if( "r" in canvas) renderer.setSize( canvas.r.width, canvas.r.height );
+				else renderer.setSize( window.innerWidth, window.innerHeight );
+				//console.log( "size/", canvas.r.width, canvas.r.height, window.innerWidth, window.innerHeight );
+			} );
+			if( renderer.domElement ) {
+				renderer.domElement.addEventListener( "click", () => renderer.domElement.focus() );
+		
+				document.body.appendChild( renderer.domElement );
+		
+				renderer.domElement.setAttribute( "tabindex", 1 );
+				Voxelarium.controls.setDOM( renderer.domElement );
+			} else {
+			}
+
+
+			if( "r" in canvas ) {
+				if(0)
+				canvas.r.on("draw", (image)=>{
+					console.log( "canvas redraw event?")
+					//image.fill( 0 );
+					//image.text( "Hello + FPS:" + "First Draw",  50, 50, 0xFFFFFFFF );
+				});
+				canvas.r.show();
+			}
+			Voxelarium.renderer = renderer;
+			Voxelarium.controls.setDOM( canvas );
+
+			
 			window.addEventListener( "resize", ()=>{
 				myPerspective( Voxelarium.camera.projectionMatrix, 90, window.innerWidth / window.innerHeight, 0.01, 10000 );
 				renderer.setSize( window.innerWidth, window.innerHeight ) 
 			} );
-			document.body.appendChild( renderer.domElement );
-			renderer.domElement.setAttribute( "tabindex", 1 );
 
-			Voxelarium.controls.setDOM( renderer.domElement );
+
 
 			camera.matrixAutoUpdate = false;
 			camera.position.y = 3.3;
@@ -170,11 +239,41 @@ var status_line;
 			camera.position.z = 1.5;
                         camera.matrix.origin.copy( camera.position );
 
-			if ( !renderer.extensions.get('WEBGL_depth_texture') ) {
+			if ( !renderer.extensions?.get('WEBGL_depth_texture') ) {
 					          supportsExtension = false;
 					          //document.querySelector('#error').style.display = 'block';
 					         //return;
 			}
+
+
+			const sun = new THREE.PointLight( 0xffffff, 1, 100.0 );
+			sun.position.set( 1, 1, 1 );
+			scene2.add( sun );                  // or scene2 — wherever the voxel mesh lives
+			scene2.add( new THREE.AmbientLight( 0x404040 ) );
+
+			const sun2 = new THREE.PointLight( 0xffffff, 1, 100.0 );
+			sun2.position.set( 0, 2, 2 );
+			scene3.add( sun2 );                  // or scene2 — wherever the voxel mesh lives
+			scene3.add( new THREE.AmbientLight( 0x404040 ) );
+
+			const testBox = new THREE.Mesh(
+				new THREE.BoxGeometry( 0.25, 0.25, 0.25 ),
+				new THREE.MeshBasicMaterial({ color: 0x7f00ff })
+			);
+			testBox.position.set( 0, 4, 2 );   // near voxel center
+			scene3.add( testBox );
+
+			{
+				const testBox = new THREE.Mesh(
+					new THREE.BoxGeometry( 0.25, 0.25, 0.25 ),
+					new THREE.MeshBasicMaterial({ color: 0xff007f })
+				);
+				testBox.position.set( 1, 1, 1 );   // near voxel center
+				scene2.add( testBox );
+				
+			}
+
+			console.log( "Settings is:", Voxelarium.Settings );
 
   			if( !Voxelarium.Settings.use_basic_material ){
   							glow.makeComposers( renderer, scene
@@ -210,9 +309,9 @@ var status_line;
 				renderer.shadowMap.enabled = true;
 				renderer.gammaInput = true;
 				renderer.gammaOutput = true;
-
+			
 				document.body.appendChild( renderer.domElement );
-
+				Voxelarium.renderer = renderer;
 				effect = new THREE.VREffect( renderer );
 				effect.autoSubmitFrame = false;
 				effect.autoClear = false;
@@ -257,6 +356,7 @@ var status_line;
 			scene.add( Voxelarium.controls.game.casting.mesh );
 			camera.matrixAutoUpdate = false;
 		}
+		console.log( '... going to init....' );
 		initVoxelarium();
 
 		//
@@ -308,7 +408,14 @@ function handleController( controller ) {
 //------------------------------------------------------------------------
 
 var priorError = { message: ""};
+let aaa = false;
 function render() {
+	if(!aaa) {
+		console.log("autoclear=", Voxelarium.renderer.autoClear, 				renderer.autoClearColor ,
+						renderer.autoClearDepth 
+	);
+		aaa = true;
+	}
 	if( Voxelarium.Settings.VR ) {
 
 		if( Voxelarium.Settings.AltSpace ){
@@ -334,25 +441,57 @@ function render() {
 			renderer.clear();
 			renderer.render( scene, camera );
 			renderer.render( scene2, camera );
-				renderer.render( scene3, camera );
-
+			renderer.render( scene3, camera );
 		}
 		else
 			glow.render( effect );
+	//const img = Voxelarium.renderer.domElement.r.getImage();
+	//img.text( "Hello + FPS:" + "First Draw",  50, 50, 0xFFFFFFFF );
   }
 }
 //render();
 
-var clock = new THREE.Clock();
+var clock = new THREE.Timer();
 var db_delta = 0;
 var start = Date.now();
 function animate() {
+	clock.update( performance.now() );
 	var delta = clock.getDelta();
 	var now = Date.now();
-if( delta > 0.033 || (now - start) > 50 )
-	console.log( "Tick is:", delta, now - start );
+	//console.log( "frame tick." );
+	if( delta > 0.1 || (now - start) > 100 )
+		console.log( "Tick is:", delta, now - start );
+
+
+
 	delta = (now - start)/1000;
 	start = now;
+
+	/*
+	scene.traverse( o => { o.frustumCulled = false; } );
+	scene2.traverse( o => { o.frustumCulled = false; } );
+	scene3.traverse( o => { o.frustumCulled = false; } );
+*/
+/*
+scene.traverse( o => console.log( "s1:", o.type, o.name || '', 'visible=', o.visible,
+                                  'pos=', o.position.toArray() ) );
+scene2.traverse( o => console.log( "s2:", o.type, o.name || '', 'visible=', o.visible,
+                                  'pos=', o.position.toArray() ) );
+scene3.traverse( o => console.log( "s3:", o.type, o.name || '', 'visible=', o.visible,
+                                  'pos=', o.position.toArray() ) );
+
+
+
+								  scene2.traverse( o => {
+									if ( o.isMesh ) {
+										const g = o.geometry;
+										console.log( 'mesh used:', g.drawRange,
+													 'pos count:', g.getAttribute('position')?.count,
+													 'pos[0..2]:', Array.from(g.getAttribute('position').array.slice(0,9)) );
+									}
+								} );								  
+*/
+
 	db_delta += delta;
 		if( !Voxelarium.db.player.positionUpdate ) {
 			Voxelarium.controls.update( delta );
@@ -375,6 +514,7 @@ if( delta > 0.033 || (now - start) > 50 )
 
 		Voxelarium.inventory.animate( camera, delta );
 
+		  
 		if( slow_animate )
 			requestAnimationFrame( slowanim );
 		else {
@@ -388,8 +528,9 @@ if( delta > 0.033 || (now - start) > 50 )
 		//stats.end();
 		render();
 		//stats.begin();
-if( (Date.now() - start) > 50 ) {
-	console.log( "Taaaick is:", delta, Date.now() - start );
+if( (Date.now() - start) > 100 ) {
+
+	console.log( "render time Tick is:", delta, Date.now() - start );
 }
 	start = Date.now();
 }
@@ -407,9 +548,10 @@ function initVoxelarium() {
 			: Voxelarium.GeometryBuffer();
 
 	geometryShader = Voxelarium.Settings.use_basic_material
-			? new THREE.MeshBasicMaterial()
+			? //new THREE.MeshNormalMaterial()
+				new THREE.MeshBasicMaterial()
 	    : Voxelarium.GeometryShader();
-	geometryShader.side = THREE.FrontSide;
+		//geometryShader.side = THREE.DoubleSide;
 		//Voxelarium.TextureAtlas.init( 32, 64 );
 
 		Voxelarium.db.init( ()=>{
@@ -463,6 +605,8 @@ function initVoxelarium() {
 			scene2.add( Voxelarium.selector.meshGlow );
 			scene3.add( Voxelarium.selector.mesh );
 			scene3.add( Voxelarium.inventory.THREE_solid );
+
+
 
 			requestAnimationFrame( animate );
 		}, 8);

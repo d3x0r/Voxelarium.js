@@ -6,9 +6,10 @@
  * http://o3d.googlecode.com/svn/trunk/samples/convolution.html
  */
 
-import {
+import THREE from "../../../three.loader.js";
+const{
 	Vector2
-} from "../../build/three.module.js";
+} = THREE;
 
 var ConvolutionShader = {
 

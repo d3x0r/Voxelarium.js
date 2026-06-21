@@ -1,6 +1,8 @@
 import {JSOX} from "../common/JSOX.js"
 import {Voxelarium} from "./Voxelarium.core.js"
 
+var XMLHttpRequest =  globalThis.XMLHttpRequest;
+
 const voxelEvents = {};
 
 const voxels = {
@@ -149,8 +151,10 @@ Voxelarium.Voxels.getIndex = function( type ) {
 	return types.findIndex( (v)=>v === type );
 }
 
-Voxelarium.Voxels.load = function( m, cb, req ) {
+Voxelarium.Voxels.load = async function( m, cb, req ) {
 	var n = 1
+	const { sack } = await import("@d3x0r/sack-gui").catch( err=>({sack:null }));
+	const http = sack?.HTTP;
 
 	import( "./voxels/inventory.jsox").then( module=>{
 		return module.default
@@ -163,7 +167,7 @@ Voxelarium.Voxels.load = function( m, cb, req ) {
 	//xhrObj = new XMLHttpRequest();
 	//var xhrObj2 = new XMLHttpRequest();
 
-function loadAVoxel( n ) {
+async function loadAVoxel( n ) {
 	let xhrObj;
 	if( (loading+loaded+1) > req ) {
 		// required means we can trigger the callback sooner than loading the full set...
@@ -181,88 +185,143 @@ function loadAVoxel( n ) {
 	if( loading < 10 && (loading+loaded< loadList.length)) {
 		loadAVoxel( n+1 );
 	}
-	xhrObj = new XMLHttpRequest();
-	xhrObj.open('GET', `./src/voxels/voxel_${index}.js`);
-	xhrObj.responseType = "text";
-	//xhrObj.responseType = "text";
-	//xhrObj.response = "";
-	xhrObj.send(null);
-	xhrObj.onerror = (err)=>{
-			  //console.log( "require ", n );
-		      //console.log( err );
-			  loading--;
-			cb();
-			return;
-	};
-	xhrObj.onload = ()=>{
-		if( !xhrObj.status || xhrObj.status === 200 ) {
-			//console.log( "load ", n)
-			Voxelarium.Voxels.types[n] = ( eval(xhrObj.responseText) );
-			var t = Voxelarium.Voxels.types[n];
 
-			t.codeData = xhrObj.responseText;
+		if (XMLHttpRequest) {
+
 			xhrObj = new XMLHttpRequest();
-			xhrObj.open('GET', `./src/voxels/images/voxel_${index}.png`);
-			xhrObj.responseType = "blob";
-			xhrObj.onerror = (err)=>{
-				console.log( "error:", err);
-				loadAVoxel( n+1 );
-			}
+			xhrObj.open('GET', `./src/voxels/voxel_${index}.js`);
+			xhrObj.responseType = "text";
+			//xhrObj.responseType = "text";
+			//xhrObj.response = "";
 			xhrObj.send(null);
-			xhrObj.onload = ()=>{
-				if( xhrObj.status === 200 && xhrObj.response.size > 0 ) {
-					( t.image = new Image() );
-					var reader = new FileReader();
-					reader.onload = function(e) {
+			xhrObj.onerror = (err) => {
+				//console.log( "require ", n );
+				//console.log( err );
+				loading--;
+				cb();
+				return;
+			};
+			xhrObj.onload = () => {
+				if (!xhrObj.status || xhrObj.status === 200) {
+					//console.log( "load ", n)
+					Voxelarium.Voxels.types[n] = (eval(xhrObj.responseText));
+					var t = Voxelarium.Voxels.types[n];
 
-						loading--;
-						loaded++;
-				
-						t.image.src = t.textureData = e.target.result;
-					        
-//						( t.image = new Image() ).src = 'data:image/png;base64,' + b64Response;
-                                                
-						//t.textureData = xhrObj.responseText;
-						t.image.onerror = (err)=>{ console.log( "image load error?", err)}
-						//console.log( t );
-						if( true || !t.image.width )
-						{
-							t.image.onload = ()=> {
-								 //console.log( "Waited until load to setup coords", t)
-							   t.textureCoords = Voxelarium.TextureAtlas.add( t.image )
-							   t.on( "load", t );
-							}
+					t.codeData = xhrObj.responseText;
+					xhrObj = new XMLHttpRequest();
+					xhrObj.open('GET', `./src/voxels/images/voxel_${index}.png`);
+					xhrObj.responseType = "blob";
+					xhrObj.onerror = (err) => {
+						console.log("error:", err);
+						loadAVoxel(n + 1);
+					}
+					xhrObj.send(null);
+					xhrObj.onload = () => {
+						if (xhrObj.status === 200 && xhrObj.response.size > 0) {
+							(t.image = new Image());
+							var reader = new FileReader();
+							reader.onload = function (e) {
+
+								loading--;
+								loaded++;
+
+								t.image.src = t.textureData = e.target.result;
+
+								//						( t.image = new Image() ).src = 'data:image/png;base64,' + b64Response;
+
+								//t.textureData = xhrObj.responseText;
+								t.image.onerror = (err) => { console.log("image load error?", err) }
+								//console.log( t );
+								if (true || !t.image.width) {
+									t.image.onload = () => {
+										//console.log( "Waited until load to setup coords", t)
+										t.textureCoords = Voxelarium.TextureAtlas.add(t.image)
+										t.on("load", t);
+									}
+								} else {
+									//console.log( "don't have to delay load?")
+									//t.textureCoords = Voxelarium.TextureAtlas.add( t.image )
+								}
+								if (loading < 10 && (loading + loaded < loadList.length))
+									loadAVoxel(n + 1);
+								else if (loading === 0) {
+									if (cb) cb();
+									cb = null;
+								}
+							};
+							reader.readAsDataURL(xhrObj.response);
 						} else {
-							//console.log( "don't have to delay load?")
-							//t.textureCoords = Voxelarium.TextureAtlas.add( t.image )
-				  	  	}
-						if( loading < 10 && (loading+loaded< loadList.length ))
-							loadAVoxel( n+1 );
-						else if( loading === 0 ) {
-							if( cb ) cb();
-							cb = null;
-						}
-					};
-					reader.readAsDataURL(xhrObj.response);
-				}else {
 
-					if( loading < 10 && (loading+loaded< loadList.length))
-						loadAVoxel( n+1 );
-					else if( loading === 0 ) {
-						if( cb ) cb();
-						cb = null;
+							if (loading < 10 && (loading + loaded < loadList.length))
+								loadAVoxel(n + 1);
+							else if (loading === 0) {
+								if (cb) cb();
+								cb = null;
+							}
+						}
 					}
 				}
+				else {
+					//console.log( "All completed... out of loadables...")
+					if (cb)
+						cb();
+				}
 			}
+		} else {
+			const opts = {
+				hostname: location.hostname,
+				port: location.port,
+				method: "GET",
+				path: `/src/voxels/voxel_${index}.js`,
+				onReply(reply) {
+					//console.log("got frament so...", reply);
+
+					Voxelarium.Voxels.types[n] = (eval(reply.content));
+					var t = Voxelarium.Voxels.types[n];
+
+					t.codeData = reply.content;
+
+					http.get({
+						hostname: location.hostname,
+						port: location.port,
+						path: `/src/voxels/images/voxel_${index}.png`,
+						onReply(reply) {
+							// convert png to an image somehow....
+							loading--;
+							loaded++;
+							const img = sack.Image(reply.bytes)
+							//console.log("got a png, now what?", loading, loaded, n, img.width, img.height);
+							try {
+								t.textureCoords = Voxelarium.TextureAtlas.add(img)
+								t.on("load", t);
+								if (loading < 10 && (loading + loaded < loadList.length))
+									loadAVoxel(n + 1);
+								else if (loading === 0) {
+									if (cb) cb();
+									cb = null;
+								}
+							}catch(err) {
+								console.log( "error loading png?", err );
+								if (loading < 10 && (loading + loaded < loadList.length))
+									loadAVoxel(n + 1);
+								else if (loading === 0) {
+									if (cb) cb();
+									cb = null;
+								}
+							}
+						}
+					});
+
+
+				}
+			};
+			//console.log("trying to request...", opts);
+			http.get(opts);
+
+
 		}
-		else {
-			//console.log( "All completed... out of loadables...")
-			if( cb )
-				cb();
-		}
+		//require( `./voxels/voxel_${n}.js` )
 	}
-	//require( `./voxels/voxel_${n}.js` )
-}
 }
 
 //Voxelarium.Voxels.types[0] = Voxelarium.Voxels.types.Void;

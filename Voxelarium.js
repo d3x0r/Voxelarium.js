@@ -89,13 +89,22 @@ import {db} from "./src/Voxelarium.db.js"
 
 
 // does a canned login form, and on successful login requests the service.
-import {requestService} from "@d3x0r/user-database-remote/service"
 
-requestService( "d3x0r.org", "Voxelarium(js)", (token)=>{
-	db.connect( token );
-	console.log( "Got key for service... start connecting to service..." );
+if(0)
+import( "@d3x0r/user-database-remote/service").then( (module)=>{
+
+	const {requestService} = module;
+	requestService( "d3x0r.org", "Voxelarium(js)", (token)=>{
+		db.connect( token );
+		console.log( "Got key for service... start connecting to service..." );
+	} );
+
+} ).catch( (err)=>{
+
+	db.connect( {name:"single-user", svc:{addr:{port:location.port}, key:["key1", "key2"]}} );
+
 } );
-
+else 	db.connect( {name:"single-user", svc:{addr:{port:location.port}, key:["key1", "key2"]}} );
 
 
 //if( Voxelarium.Settings.AltSpace )
@@ -121,7 +130,7 @@ if( Voxelarium.Settings.VR ) {
 }
 */
 
-Voxelarium.clock = new THREE.Clock()
+Voxelarium.clock = new THREE.Timer()
 
 Voxelarium.controls = { orbit:null
 	, natural : null
@@ -144,33 +153,14 @@ Voxelarium.controls = { orbit:null
 import {myPerspective} from './three.js/my_perspective.js'
 import {glow} from "./three.js/glow.renderer.js";
 
+// Post-processing now lives in three.js/glow.renderer.js (TSL PostProcessing chain).
+// The old three.js.post/* shim is no longer imported; it predates WebGPURenderer.
 import( "./three.js/js/renderers/Projector.js" )
-import( "./three.js/three.js.post/shaders/CopyShader.js")
-import( "./three.js/three.js.post/shaders/HorizontalBlurShader.js")
-import( "./three.js/three.js.post/shaders/VerticalBlurShader.js")
-import( "./three.js/three.js.post/EffectComposer.js").then( ()=>{
-	import( "./three.js/three.js.post/BloomPass.js")
-	import( "./three.js/three.js.post/ClearPass.js")
-	import( "./three.js/three.js.post/MaskPass.js")
-	import( "./three.js/three.js.post/RenderPass.js")
-	import( "./three.js/three.js.post/ShaderPass.js")
-	import( "./three.js/three.js.post/TexturePass.js")
-})
 
 
 
 
-Voxelarium.camera = new THREE.PerspectiveCamera( 90, window.innerWidth / window.innerHeight, 0.001, 10000 );
-myPerspective( Voxelarium.camera.projectionMatrix, 90, window.innerWidth / window.innerHeight, 0.01, 10000 );
 
-  import {controls as oControls } from "./three.js/orbit_controls.js"
-  Voxelarium.controls.orbit = new oControls(Voxelarium.camera);
-  import {controls as nControls } from "./three.js/NaturalCamera.js"
-  Voxelarium.controls.natural = new nControls(Voxelarium.camera);
-  import {controls as gControls } from "./three.js/gameMouse.js"
-  Voxelarium.controls.game = new gControls(Voxelarium.camera);
-  import {controls as coreControls } from "./src/controls.js"
-  Voxelarium.controls.core = new coreControls(Voxelarium.camera);
 
 
 
@@ -187,11 +177,12 @@ import( "./src/cluster.js")
 import( "./src/world.js")
 
 import( "./src/geometrybasicbuffer.js")
-import( "./src/geometrybuffer.js")
+import( "./src/geometrybuffer.js").then( (module)=>Voxelarium.GeometryBuffer = module.GridGeometryBuffer );
 import( "./src/geometrymaterial.js")
 import( "./src/geometrybuffer.mono.js")
 import( "./src/geometrymaterial.mono.js")
-import( "./src/textureAtlas.canvas.js")
+
+await import( "./src/textureAtlas.sack.image.js").catch( ()=>import( "./src/textureAtlas.canvas.js") )
 
 import( "./src/voxelSelector.js")
 
@@ -204,7 +195,7 @@ import( "./src/voxels.js" )  // must be after atlas
 import( "./src/voxel_inventory.js")  // must be after voxels
 
 function tick() {
-	if( Voxelarium.World && Voxelarium.Inventory  && Voxelarium.db && Voxelarium.Voxels && Voxelarium.Sector)
+	if( Voxelarium.GeometryShader && Voxelarium.GeometryBuffer && Voxelarium.World && Voxelarium.Inventory  && Voxelarium.db && Voxelarium.Voxels && Voxelarium.Sector)
         {
             Voxelarium.TextureAtlas.init( 32, 64 );
 
