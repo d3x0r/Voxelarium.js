@@ -22,8 +22,14 @@ const attrib_buftype = [Float32Array,Float32Array
 
 //THREE.GridGeometryBuffer = GeometryBuffer;
 
-export function GridGeometryBuffer() {
+function colorByte( value ) {
+    if ( value === undefined ) return 0;
+    return value > 1 ? value : value * 255;
+}
+
+export function GridGeometryBuffer( options = {} ) {
     var buffer = {};
+    const edgeColorOrder = options.edgeColorOrder || "bgr";
      buffer.geometry = new THREE.BufferGeometry();
 
      buffer.geometry.uniforms = {
@@ -156,16 +162,18 @@ export function GridGeometryBuffer() {
         this.position[u3 + 2 ] = v.z
 
         if( c ) {
-	        this.in_Color[u4 + 0 ] = c.z*255;
-   	     this.in_Color[u4 + 1 ] = c.y*255;
-      	  this.in_Color[u4 + 2 ] = c.x*255;
-	        this.in_Color[u4 + 3 ] = c.w*255; }
+            const r = edgeColorOrder === "rgb" ? c.x : c.z;
+            const b = edgeColorOrder === "rgb" ? c.z : c.x;
+	        this.in_Color[u4 + 0 ] = colorByte( r );
+   	     this.in_Color[u4 + 1 ] = colorByte( c.y );
+      	  this.in_Color[u4 + 2 ] = colorByte( b );
+	        this.in_Color[u4 + 3 ] = colorByte( c.w ); }
 
         if( fc ) {
-        this.in_FaceColor[u4 + 0 ] = fc.w*255;
-        this.in_FaceColor[u4 + 1 ] = fc.z*255;
-        this.in_FaceColor[u4 + 2 ] = fc.y*255;
-        this.in_FaceColor[u4 + 3 ] = fc.x*255; }
+        this.in_FaceColor[u4 + 0 ] = colorByte( fc.x );
+        this.in_FaceColor[u4 + 1 ] = colorByte( fc.y );
+        this.in_FaceColor[u4 + 2 ] = colorByte( fc.z );
+        this.in_FaceColor[u4 + 3 ] = colorByte( fc.w ); }
 
         this.normal[u3 + 0] = n?n.x:0;
         this.normal[u3 + 1] = n?n.y:0;
@@ -295,6 +303,10 @@ export function GridGeometryBuffer() {
        this.in_use_texture[ this.used ]    = this.in_use_texture[ p ]   ;
        this.in_flat_color[this.used]       = this.in_flat_color[p]      ;
        this.in_decal_texture[this.used]    = this.in_decal_texture[p]   ;
+       this.in_Flags[u4 + 0]               = this.in_Flags[p * 4 + 0]   ;
+       this.in_Flags[u4 + 1]               = this.in_Flags[p * 4 + 1]   ;
+       this.in_Flags[u4 + 2]               = this.in_Flags[p * 4 + 2]   ;
+       this.in_Flags[u4 + 3]               = this.in_Flags[p * 4 + 3]   ;
        this.in_Modulous[this.used * 3 + 0] = this.in_Modulous[p * 3 + 0];
        this.in_Modulous[this.used * 3 + 1] = this.in_Modulous[p * 3 + 1];
        this.in_Modulous[this.used * 3 + 2] = this.in_Modulous[p * 3 + 2];
@@ -463,5 +475,3 @@ export function GridGeometryBuffer() {
 function updatePosition() {
     buffer.geometry.attributes.position.needsUpdate = true;
 }
-
-

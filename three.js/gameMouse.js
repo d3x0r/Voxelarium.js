@@ -1,13 +1,14 @@
 import THREE from "../three.loader.js"
 
 
-var casting = {
+export const casting = {
 		reset: function() { this.cubes = 0; },
 		material : new THREE.LineBasicMaterial({color:'blue',linewidth:3}),
 		geometry : new THREE.BufferGeometry,
 		mesh : null,
 		addRef : null,
-		cubes : 0
+		cubes : 0,
+      splitView : false,
 };
 casting.geometry.dynamic = true;
 casting.mesh = new THREE.LineSegments( casting.geometry, casting.material );
@@ -75,7 +76,7 @@ function controls( object, domElement ) {
 			var rect = scope.domElement.getBoundingClientRect();
 			const w = (rect.right-rect.left);//window.innerWidth;
 			const h = rect.bottom-rect.top;//window.innerHeight;
-			var x = ((((e.clientX-w/2)-rect.left)-(w/4.0))/w) * 3;
+			var x = casting.splitView?((((e.clientX-w/2)-rect.left)-(w/4.0))/w) * 3:((((e.clientX)-rect.left)-(w/2.0))/w) * 2;
 			var y = (((e.clientY-rect.top)-(h/2.0))/h) * 2;
 			//console.log( `mouse at ${x}, ${y}` )
 
@@ -317,7 +318,7 @@ function onTouchCancel(event) {
 			if( !Voxelarium.inventory  ){
 				var inventory_geometryShader = Voxelarium.Settings.use_basic_material
 						? new THREE.MeshBasicMaterial()
-						: Voxelarium.GeometryShader();
+						: Voxelarium.GeometryShader( { unlit: true } );
 
 				inventory_geometryShader.depthTest = false;
 				inventory_geometryShader.depthWrite = false;

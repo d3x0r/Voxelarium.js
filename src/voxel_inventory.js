@@ -12,7 +12,7 @@ function InventoryItem ( voxelType ) {
         THREE_solid : null,
         geometry : Voxelarium.Settings.use_basic_material
 					? Voxelarium.GeometryBasicBuffer()
-					: Voxelarium.GeometryBuffer() ,
+					: Voxelarium.GeometryBuffer( { edgeColorOrder: "rgb" } ) ,
 
     }
     item.geometry.makeVoxCube( 0.25, voxelType );

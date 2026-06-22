@@ -249,13 +249,14 @@ var status_line;
 			const sun = new THREE.PointLight( 0xffffff, 1, 100.0 );
 			sun.position.set( 1, 1, 1 );
 			scene2.add( sun );                  // or scene2 — wherever the voxel mesh lives
-			scene2.add( new THREE.AmbientLight( 0x404040 ) );
+			scene2.add( new THREE.AmbientLight( 0xa0a0a0 ) );
 
+/*
 			const sun2 = new THREE.PointLight( 0xffffff, 1, 100.0 );
 			sun2.position.set( 0, 2, 2 );
-			scene3.add( sun2 );                  // or scene2 — wherever the voxel mesh lives
-			scene3.add( new THREE.AmbientLight( 0x404040 ) );
-
+			Voxelarium.inventory.THREE_solid.add( sun2 );                  // or scene2 — wherever the voxel mesh lives
+			Voxelarium.inventory.THREE_solid.add( new THREE.AmbientLight( 0x404040 ) );
+*/
 			const testBox = new THREE.Mesh(
 				new THREE.BoxGeometry( 0.25, 0.25, 0.25 ),
 				new THREE.MeshBasicMaterial({ color: 0x7f00ff })

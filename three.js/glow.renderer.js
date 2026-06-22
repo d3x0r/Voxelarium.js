@@ -24,7 +24,11 @@ function setSceneEdgeMode( scene, enabled ) {
 	scene.traverse( ( object ) => {
 		const material = object.material;
 		if ( material?.userData?.edgeOnly ) {
+			if ( material.userData.voxelariumDepthWrite === undefined ) {
+				material.userData.voxelariumDepthWrite = material.depthWrite;
+			}
 			material.userData.edgeOnly.value = enabled ? 1 : 0;
+			material.depthWrite = enabled ? false : material.userData.voxelariumDepthWrite;
 		}
 	} );
 }

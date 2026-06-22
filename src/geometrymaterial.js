@@ -1,6 +1,6 @@
 import THREE from "../three.loader.js";
 // if this isn't used, leave it around, might want to switch later....
-import { MeshStandardNodeMaterial } from "three/webgpu";
+import { MeshBasicNodeMaterial, MeshStandardNodeMaterial } from "three/webgpu";
 // if this isn't used, leave it around, might want to switch later....
 import { MeshPhongNodeMaterial } from "three/webgpu";
 import {
@@ -28,12 +28,14 @@ const PLACEHOLDER_TEX = ( () => {
     return t;
 } )();
 
-Voxelarium.GeometryShader = function () {
-    const m = new MeshStandardNodeMaterial( {
-        side: THREE.FrontSide,
-        roughness: 0.7,
-        metalness: 0.0,
-    } );
+Voxelarium.GeometryShader = function ( options = {} ) {
+    const m = options.unlit
+        ? new MeshBasicNodeMaterial( { side: THREE.FrontSide } )
+        : new MeshStandardNodeMaterial( {
+            side: THREE.FrontSide,
+            roughness: 0.7,
+            metalness: 0.0,
+        } );
 
     const inColor     = attribute( "in_Color" );      // vec4 unorm: edge color
     const inFaceColor = attribute( "in_FaceColor" );  // vec4 unorm: face center color
