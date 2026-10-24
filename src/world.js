@@ -12,8 +12,15 @@ function newWorld() {
 class World {
         clusters = [];
 
-        createCluster( mesher, voxelUnitSize ) {
-            var cluster = Voxelarium.Cluster(32,32,32);
+        // `id` makes the cluster persistent -- its sectors load from and save to
+        // the server, keyed under it. It must be STABLE across sessions, so it
+        // is a caller's decision, not a generated value: an id minted per run
+        // would write each session's edits to a fresh key and read back nothing.
+        // Omit it for throwaway clusters (createTextCluster and friends), which
+        // should never reach the server.
+        createCluster( mesher, voxelUnitSize, id, generated ) {
+            var cluster = Voxelarium.Cluster(32,32,32,
+                { id:id || null, generated:!!generated });
             cluster.mesher = mesher;
             cluster.voxelUnitSize = voxelUnitSize || 20;
             cluster.getGeometryBuffer = Voxelarium.Settings.use_basic_material

@@ -37,6 +37,10 @@ var vrDisplay= window;
 var effect = null;
 var controller1=null, controller2=null;
 var headLight = null;
+// Player-light aim diagnostics: see the playerLight block in animate().
+let playerLightLogged = 0;
+let lightHelper = null;
+const worldDir = new THREE.Vector3();
 var sceneScale = consts.Vector3One;
 var sceneOffset = consts.Vector3Zero;
 var skeleton;
@@ -74,12 +78,18 @@ function setupViveControls( scene ) {
 
 	headLight = new THREE.DirectionalLight( 0xffffff );
 	headLight.position.set( 0, 6, 0 );
-	headLight.castShadow = true;
-	headLight.shadow.camera.top = 2;
-	headLight.shadow.camera.bottom = -2;
-	headLight.shadow.camera.right = 2;
-	headLight.shadow.camera.left = -2;
-	headLight.shadow.mapSize.set( 4096, 4096 );
+	// Shadows off. As configured this cost a 4096x4096 shadow render every
+	// frame to light almost nothing: headLight lives on `scene`, while the
+	// voxel clusters are on scene2, so it only ever reached the background.
+	// And the shadow camera was +/-2 units -- a 4x4 box fixed at the world
+	// origin, since headLight never moves -- so beyond 2 units from spawn the
+	// shadow map has no data at all, which is a good way to get a hard straight
+	// edge across the ground.
+	//
+	// To bring it back: castShadow = true plus a frustum sized to the area you
+	// actually want shadowed, and move the light with the player so the box
+	// follows. 4096 is also far more resolution than a 4-unit box needs.
+	headLight.castShadow = false;
 	scene.add( headLight );
 
 
@@ -171,25 +181,80 @@ var status_line;
 //			renderer = new THREE.WebGLRenderer();
 			const canvas = document.createElement( "canvas" );
 			console.log( "dom element created:", canvas, canvas.addEventListener );
+
+			// Adapter and device FIRST, so they can be handed to the renderer.
+			//
+			// Without `device` in the parameters, three makes its own inside
+			// init(): it walks every value of GPUFeatureName, calls
+			// adapter.features.has() on each, and then requests a device with
+			// the whole supported set as requiredFeatures. That was the 7.5s
+			// gap between "awaited device" and "awaited render init" -- the two
+			// calls below cost ~400ms between them, so it was not adapter or
+			// device creation as such, it was doing it a second time with
+			// every feature enabled.
+			console.log( new Date(), "requesting adapter" );
+			const a = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+			console.log( new Date(), "awaited adapter" );
+			const device = a && (await a.requestDevice());
+			console.log( new Date(), "awaited device" );
+
 			renderer = new THREE.WebGPURenderer( { canvas
+						, device
 						, alpha:!canvas.r
-						//, antialias:true 
+						//, antialias:true
 					});
+			// Tone mapping: roll the highlights off instead of clipping them.
+			//
+			// Without this the output is clamped, so anything brighter than 1.0
+			// lands on pure white and every value above it lands on the same
+			// pure white -- the surface detail inside a sunlit patch is simply
+			// gone. That is why lunar photographs look like white rock when the
+			// regolith's albedo is about 0.12: the scene's dynamic range is far
+			// wider than the medium's, and the top of it gets flattened.
+			//
+			// RenderPipeline applies this to the composited output (bloom
+			// included) via outputColorTransform, which is on by default.
+			//
+			// VOX_TONEMAP picks the curve, since they differ in how much
+			// saturation they keep and this scene has vivid neon edges to
+			// protect:
+			//   aces     filmic, the familiar one; can shift hue in highlights
+			//   neutral  Khronos PBR Neutral; rolls off while holding colour
+			//   agx      most highlight headroom, most desaturation
+			//   linear / none   no curve, i.e. the old clipping behaviour
+			// VOX_EXPOSURE scales before the curve; lower it if the sun still
+			// flattens out.
+			const toneMaps = {
+				aces:    THREE.ACESFilmicToneMapping,
+				neutral: THREE.NeutralToneMapping,
+				agx:     THREE.AgXToneMapping,
+				linear:  THREE.LinearToneMapping,
+				none:    THREE.NoToneMapping,
+			};
+			const wanted = globalThis.process?.env?.VOX_TONEMAP || "neutral";
+			renderer.toneMapping = toneMaps[ wanted ] ?? THREE.NeutralToneMapping;
+			renderer.toneMappingExposure =
+				Number( globalThis.process?.env?.VOX_EXPOSURE ) || 1.0;
+			if( !( wanted in toneMaps ) )
+				console.warn( "VOX_TONEMAP=" + wanted + " unknown; using neutral."
+					+ " expected " + Object.keys( toneMaps ).join( " | " ) );
+			console.log( "tone mapping:", wanted,
+				"exposure", renderer.toneMappingExposure );
+
 			const element = renderer.domelement || canvas;
 			const ctx = element.getContext("webgpu");
-			const a = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
-			const device = a && (await a.requestDevice());
-			
+			console.log( new Date(), "got context" );
+			//debugger;
 
 			//ctx.configure( { device, 
 			//		format: 'bgra8unorm', // Set color format to BGRA 
 			//		alphaMode: 'premultiplied',
 			//	  } );
 			//console.log( "Renderer created:", renderer, "ctx:", ctx, "device:", device );
-			await renderer.init( {device, canvas, context:ctx} ).then( ()=>{
+			await renderer.init(  ).then( ()=>{
 				//renderer.setSize( window.innerWidth, window.innerHeight );
-				console.log( "Setting clear color.." );
-
+				//console.log( "Setting clear color.." );
+				console.log( new Date(), "awaited render init..." );
 				renderer.setClearColor( 0, 0.2 );
 				if( Voxelarium.Settings.use_basic_material ) {
 					renderer.autoClear = false;
@@ -246,10 +311,82 @@ var status_line;
 			}
 
 
-			const sun = new THREE.PointLight( 0xffffff, 1, 100.0 );
+			// Follows the player -- see the position copy in animate(). Exposed
+			// on Voxelarium so the frame loop can reach it.
+			//
+			// A flashlight, not a bulb: a PointLight radiates equally in all
+			// directions, so there is nothing for "turning with the camera" to
+			// change -- only a cone has a facing.
+			//
+			// The cone is also where the long-hunted "slicing plane" came from.
+			// A cone cuts a plane in a conic section, and when the axis runs
+			// roughly parallel to that plane -- which is exactly what happens
+			// when you look along a floor or a wall -- the section is a
+			// hyperbola, i.e. a near-straight line. With a tight penumbra that
+			// line is a hard edge, its apex follows the player because the cone
+			// apex does, and it does not appear to swing with the camera because
+			// a hyperbola through your own position looks much the same whichever
+			// way you turn. Confirmed by VOX_NO_PLAYER_LIGHT=1: edge gone.
+			//
+			// So: penumbra 1.0, which fades the whole rim instead of cutting it,
+			// and a wider angle so the falloff is spread over more of the view.
+			// The other knobs: drop decay to 0 for a flat unattenuated beam,
+			// narrow the angle back down for a torch rather than a lantern.
+			//
+			// VOX_NO_PLAYER_LIGHT=1 drops its intensity to 0 without removing it,
+			// so "is the player light responsible for X" is one relaunch rather
+			// than an edit. Everything else stays wired.
+			const noPlayerLight = globalThis.process?.env?.VOX_NO_PLAYER_LIGHT === "1";
+			const sun = Voxelarium.playerLight = new THREE.SpotLight(
+				0xffffff, noPlayerLight ? 0 : 1, 100.0, Math.PI / 3, 1.0, 1 );
 			sun.position.set( 1, 1, 1 );
-			scene2.add( sun );                  // or scene2 — wherever the voxel mesh lives
-			scene2.add( new THREE.AmbientLight( 0xa0a0a0 ) );
+			scene2.add( sun );
+			// A SpotLight aims at its target's world position, and the target is
+			// a plain Object3D that only gets a world matrix if it is in the
+			// graph being rendered. Forgetting this is why spot lights silently
+			// keep pointing at the origin.
+			scene2.add( sun.target );
+
+			// VOX_LIGHT_HELPER=1 draws the cone three will actually use, from
+			// the light's own matrixWorld and target -- so it cannot disagree
+			// with the real aim the way a reasoned guess can. Wrapped because
+			// the helper builds LineSegments with a classic LineBasicMaterial,
+			// and the WebGPU backend has to map that to a node material; if that
+			// ever stops working the diagnostic should not take the app with it.
+			if( globalThis.process?.env?.VOX_LIGHT_HELPER === "1" ) {
+				try {
+					lightHelper = new THREE.SpotLightHelper( sun, 0x00ff00 );
+					scene2.add( lightHelper );
+					console.log( "[playerLight] cone helper on" );
+				} catch( err ) {
+					console.warn( "[playerLight] SpotLightHelper unavailable:", err.message );
+					lightHelper = null;
+				}
+			}
+
+			// World lighting lives here because the voxel clusters do -- see
+			// cluster.THREE_solid below. The HemisphereLight and DirectionalLight
+			// in setupViveControls() go on `scene`, and that function only runs
+			// in VR mode, so in a normal run nothing was lighting the world but
+			// a flat white ambient.
+			//
+			// Hemisphere gives sky-above / ground-below tint so faces pointing
+			// different ways are not identically lit, and the directional light
+			// is the sun: fixed direction, so it reads as a real light source
+			// rather than following you around. Between them the ambient only
+			// has to lift the shadowed side off black, hence 0.35 rather than
+			// the 1.0 wash it was.
+			scene2.add( new THREE.HemisphereLight( 0x99aacc, 0x665544, 0.6 ) );
+
+			// 0.8 was chosen while every face was normalled +Z, so it was tuned
+			// against a world that could not actually shade. With real normals
+			// it reads as a blown-out noon; 0.45 leaves the top clearly the
+			// brightest face without flattening it to white.
+			const worldSun = new THREE.DirectionalLight( 0xfff4e0, 0.45 );
+			worldSun.position.set( 0.4, 1, 0.25 );    // direction only; magnitude is ignored
+			scene2.add( worldSun );
+
+			scene2.add( new THREE.AmbientLight( 0xffffff, 0.35 ) );
 
 /*
 			const sun2 = new THREE.PointLight( 0xffffff, 1, 100.0 );
@@ -257,24 +394,10 @@ var status_line;
 			Voxelarium.inventory.THREE_solid.add( sun2 );                  // or scene2 — wherever the voxel mesh lives
 			Voxelarium.inventory.THREE_solid.add( new THREE.AmbientLight( 0x404040 ) );
 */
-			const testBox = new THREE.Mesh(
-				new THREE.BoxGeometry( 0.25, 0.25, 0.25 ),
-				new THREE.MeshBasicMaterial({ color: 0x7f00ff })
-			);
-			testBox.position.set( 0, 4, 2 );   // near voxel center
-			scene3.add( testBox );
-
-			{
-				const testBox = new THREE.Mesh(
-					new THREE.BoxGeometry( 0.25, 0.25, 0.25 ),
-					new THREE.MeshBasicMaterial({ color: 0xff007f })
-				);
-				testBox.position.set( 1, 1, 1 );   // near voxel center
-				scene2.add( testBox );
-				
-			}
-
-			console.log( "Settings is:", Voxelarium.Settings );
+			// (removed two debug marker cubes -- purple 0x7f00ff at (0,4,2) in
+			// scene3, pink 0xff007f at (1,1,1) in scene2. The pink one bloomed
+			// because scene2 is the glow pass.)
+			console.log( new Date(), "Settings is:", Voxelarium.Settings );
 
   			if( !Voxelarium.Settings.use_basic_material ){
   							glow.makeComposers( renderer, scene
@@ -446,8 +569,9 @@ function render() {
 		}
 		else
 			glow.render( effect );
-	//const img = Voxelarium.renderer.domElement.r.getImage();
-	//img.text( "Hello + FPS:" + "First Draw",  50, 50, 0xFFFFFFFF );
+
+	//	const img = Voxelarium.renderer.domElement.r.getImage();
+	//	img.text( "Hello + FPS:" + "First Draw",  50, 50, 0xFFFFFFFF );
   }
 }
 //render();
@@ -511,7 +635,89 @@ scene3.traverse( o => console.log( "s3:", o.type, o.name || '', 'visible=', o.vi
 			handleController( controller2 );
 		}
 
+		// Per frame, unlike db.animate() which runs twice a second: remote
+		// player markers ease toward their last reported position rather than
+		// stepping to it.
+		Voxelarium.db.tickPlayers?.( delta );
+
 		Voxelarium.selector.update();
+
+		// Carry the point light with the player. It lives in scene2 (where the
+		// voxel clusters are), not parented to the camera -- a light that is a
+		// child of the camera only works if the camera is itself in the scene
+		// graph being rendered, and it is not. Copying the position each frame
+		// is equivalent and has no such dependency.
+		//
+		// This is the seed of the flashlight idea: once the material branches
+		// texture-vs-edges on received light, this light's falloff is what
+		// decides where the world resolves into real texture.
+		if( Voxelarium.playerLight ) {
+			const light = Voxelarium.playerLight;
+			light.position.copy( camera.matrix.origin );
+
+			// A spot light aims from its own world position at its target's, so
+			// the aim is a direction we have to supply. Two candidates exist and
+			// they are NOT guaranteed to agree:
+			//
+			//   camera.matrix.forward   -- this codebase's own convention,
+			//                              -column2 of the hand-driven matrix.
+			//   camera.getWorldDirection -- derived from camera.matrixWorld,
+			//                              which is what the renderer actually
+			//                              projects with.
+			//
+			// If the hand-driven matrix and matrixWorld have diverged, the first
+			// aims the light somewhere the second is not looking -- which looks
+			// exactly like "the beam turns with me but lights the wrong side".
+			// VOX_LIGHT_AIM picks which one is used so the two can be compared
+			// directly rather than reasoned about:
+			//
+			//   VOX_LIGHT_AIM=matrix (default)  camera.matrix.forward
+			//   VOX_LIGHT_AIM=world             camera.getWorldDirection()
+			//   VOX_LIGHT_AIM=down              straight down, a lantern
+			//
+			// `down` is the control: it must give a clean pool centred under you
+			// that does not care which way you face. If it does, the light
+			// plumbing is sound and only the aim vector is in question.
+			const fwd = camera.matrix.forward;
+			const len = fwd ? Math.hypot( fwd.x, fwd.y, fwd.z ) : 0;
+
+			camera.getWorldDirection( worldDir );
+
+			if( ( playerLightLogged = ( playerLightLogged + 1 ) || 1 ) % 120 === 1 ) {
+				// Both candidates, side by side, about twice a second. If they
+				// match, the aim is right and the look is about surface normals;
+				// if they differ, that difference IS the bug.
+				const f = ( v ) => "(" + v.x.toFixed( 3 ) + "," + v.y.toFixed( 3 )
+					+ "," + v.z.toFixed( 3 ) + ")";
+				console.log( "[playerLight] matrix.forward", f( fwd ),
+					"getWorldDirection", f( worldDir ),
+					"dot", ( fwd.x * worldDir.x + fwd.y * worldDir.y
+						+ fwd.z * worldDir.z ).toFixed( 3 ) );
+			}
+
+			const aim = globalThis.process?.env?.VOX_LIGHT_AIM || "matrix";
+
+			if( aim === "down" )
+				light.target.position.copy( camera.matrix.origin ).y -= 1;
+			else if( aim === "world" )
+				light.target.position.copy( camera.matrix.origin ).add( worldDir );
+			else if( len > 1e-6 )
+				light.target.position.copy( camera.matrix.origin )
+					.addScaledVector( fwd, 1 / len );
+			else
+				// No usable forward: aim straight down so it reads as a lamp
+				// rather than silently pointing at a world axis.
+				light.target.position.copy( camera.matrix.origin ).y -= 1;
+
+			if( fwd?.delete ) fwd.delete();
+			// The target is a bare Object3D; nothing else updates it.
+			light.target.updateMatrixWorld();
+
+			// VOX_LIGHT_HELPER=1 draws the cone three is actually going to use,
+			// which turns "where is it pointing" from a deduction into something
+			// on screen.
+			if( lightHelper ) lightHelper.update();
+		}
 
 		Voxelarium.inventory.animate( camera, delta );
 
@@ -552,10 +758,21 @@ function initVoxelarium() {
 			? //new THREE.MeshNormalMaterial()
 				new THREE.MeshBasicMaterial()
 	    : Voxelarium.GeometryShader();
+
+	// Exposed so other modules can build world geometry without reaching back
+	// into this file -- the other-player markers in Voxelarium.db.js need the
+	// same material the voxels use (it samples the texture atlas) and the scene
+	// the world lives in. scene2, not scene: that is where cluster.THREE_solid
+	// and the lights are.
+	Voxelarium.geometryShader = geometryShader;
+	Voxelarium.worldScene = scene2;
+
 		//geometryShader.side = THREE.DoubleSide;
 		//Voxelarium.TextureAtlas.init( 32, 64 );
 
+		console.log( "Begin Server database connection..." );
 		Voxelarium.db.init( ()=>{
+			console.log( "Server connected..." );
 			//geometryShader.uniforms.map.value = Voxelarium.TextureAtlas.texture;
 			geometryShader.vertexColors = THREE.VertexColors;
 			if( geometryShader.uniforms )
@@ -570,7 +787,14 @@ function initVoxelarium() {
 			//geometryShaderMono = Voxelarium.GeometryShaderMono();
 			//scene2.add( new THREE.Mesh( geometryMaterial.geometry, geometryShader) );
 
-			var cluster = voxelUniverse.createCluster( basicMesher, 0.1 );
+			// "main" is the editor's one persistent body. A fixed name rather
+			// than a generated id so the same cluster is reclaimed every run --
+			// its sectors are stored under it. When clusters become real bodies
+			// (asteroids, ships) each gets its own stable id from the world.
+			// `generated` marks this as the world: unbounded, and sectors you
+			// have not built in are filled by the generator rather than left
+			// empty. A ship or an asteroid you construct would pass false.
+			var cluster = voxelUniverse.createCluster( basicMesher, 0.1, "main", true );
 			cluster.THREE_solid = new THREE.Object3D();
 			if( Voxelarium.Settings.AltSpace )
 				cluster.THREE_solid.userData.altspace = { collider: { enabled: false } };
@@ -585,7 +809,22 @@ function initVoxelarium() {
 
 			//var sector = Voxelarium.Sector(cluster,0,-1,0);
 			var sector = cluster.createSector( 0, 0, 0 );
-			sector.fillSector(Voxelarium.Voxels.types[2]);
+			// Placeholder content so there is something to mesh and something
+			// for the cursor to hit before any sector arrives from the server.
+			//
+			// Was fillSector( Voxelarium.Voxels.types[2] ) -- a type named by
+			// POSITION, in a table that streams in asynchronously. When type
+			// loading moved behind a network round trip, types[2] was undefined,
+			// fillSector took its void branch and filled the sector with null,
+			// and the world came up empty: nothing to mesh and nothing for
+			// rayCast to hit, so the add/delete cursor stopped selecting.
+			//
+			// Take whatever solid type is actually loaded instead, and say so
+			// when there is none rather than silently producing a void sector.
+			// A sector arriving from the server overwrites this anyway.
+			const placeholder = Voxelarium.Voxels.types.find( (t,i)=> i > 0 && t );
+			if( placeholder ) sector.fillSector( placeholder );
+			else console.log( "no voxel types loaded yet - placeholder sector left empty" );
 
 			//var s = sector.stringify();
 			//sector.decode( s );
@@ -607,7 +846,7 @@ function initVoxelarium() {
 			scene3.add( Voxelarium.selector.mesh );
 			scene3.add( Voxelarium.inventory.THREE_solid );
 
-
+			console.log( "Starting animation thread..." );
 
 			requestAnimationFrame( animate );
 		}, 8);

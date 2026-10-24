@@ -1,0 +1,1 @@
+node --import @d3x0r/sack-gui/import --import ./localStorage.mjs --import @d3x0r/sack-gui/document Voxelarium-Editor.js

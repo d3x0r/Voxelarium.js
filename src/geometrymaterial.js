@@ -90,8 +90,26 @@ Voxelarium.GeometryShader = function ( options = {} ) {
     const edgeOnlyRGB  = g.mul( inColor.xyz );
     const edgeOnlyA    = g.mul( inColor.w );
 
+    // Run with VOX_DEBUG_FLAGS=1 to paint the in_Flags attribute directly
+    // instead of shading: RED = useTex, GREEN = flat, BLUE = decal, BLACK =
+    // none of them. Unlit and fully opaque, so nothing downstream can tint it.
+    // The world and the inventory are usually on screen together, so one frame
+    // says whether both are taking the textured path or only one is.
+    const DEBUG_SHOW_FLAGS = globalThis.process?.env?.VOX_DEBUG_FLAGS === "1";
+
     function applyMaterialNodes() {
-        const branchRGB = select( useTex, atlasNode.rgb, select( isFlat, flatRGB, modulousRGB ) );
+        if( DEBUG_SHOW_FLAGS ) {
+            m.colorNode   = vec3( inFlags.x, inFlags.y, inFlags.z );
+            m.opacityNode = one;
+            return;
+        }
+        // .bgr, not .rgb: the atlas is a sack.Image surface, and sack/PSI stores
+        // pixels BGRA in native order. The DataTexture wrapping it is declared
+        // RGBAFormat because three has no BGRA data format, so red and blue
+        // arrive transposed. Swizzling at the sample site costs nothing on the
+        // GPU -- the alternative is byte-swapping every blit on the CPU.
+        // Alpha is unaffected: it is index 3 in both orders.
+        const branchRGB = select( useTex, atlasNode.bgr, select( isFlat, flatRGB, modulousRGB ) );
         const branchA   = select( useTex, atlasNode.a,   select( isFlat, one,     modulousAlpha ) );
 
         m.colorNode   = select( edgeOnlyMode, edgeOnlyRGB, branchRGB );
@@ -99,9 +117,37 @@ Voxelarium.GeometryShader = function ( options = {} ) {
     }
 
     applyMaterialNodes();
-    m.transparent = true;
+
+    // Opaque by default, and transparent only on request.
+    //
+    // A transparent material goes into three's transparent render list, which
+    // is sorted back-to-front by object centroid and still depth-writes. Sector
+    // meshes are big axis-aligned boxes, so as the camera moves the centroid
+    // ordering between neighbours flips across a world axis -- and a wrongly
+    // ordered sector occludes its neighbour. That shows up as a hard edge that
+    // follows your position, ignores which way you are facing, and lies along a
+    // world axis. It is the same artifact the -dual-view transparency toggle
+    // produces, for the same reason.
+    //
+    // The solid pass has nothing to blend anyway: the atlas tiles measure alpha
+    // 255 across every pixel, so opacity is 1 wherever useTex is set.
+    //
+    // The real transparent layer (water, glass) wants its own material built
+    // with { transparent: true }, plus depthWrite false and a renderOrder after
+    // the solids -- it cannot share this instance, because the opaque pass
+    // needs those depth writes.
+    m.transparent = !!options.transparent;
 
     function setAtlasTexture( value ) {
+        // Binding null silently pins the 1x1 magenta placeholder, and nothing
+        // ever retries -- so a transient "atlas not built yet" becomes a
+        // permanent untextured scene. Say so rather than swallowing it.
+        if( !value )
+            console.warn( "[material] setAtlasTexture(null/undefined) - keeping PLACEHOLDER."
+                + " TextureAtlas.init() has probably not run yet." );
+        else
+            console.log( "[material] atlas bound:", value.image?.width + "x" + value.image?.height,
+                value.isDataTexture ? "DataTexture" : value.type );
         atlasTexture = value || PLACEHOLDER_TEX;
         atlasNode.value = atlasTexture;
         m.userData.atlasNode = atlasNode;

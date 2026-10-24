@@ -22,6 +22,35 @@ Voxelarium.Cluster = function( x, y, z, props ) {
 
         voxelUnitSize : props && props.unitSize || 20,
 
+        // A cluster is a thing, not a region of the world: it has its own
+        // dimensions, its own unit scale, its own transform, and it can be
+        // picked (createTextCluster builds menu items this way, with mouseover
+        // and blur handlers on the cluster itself).
+        //
+        // `id` is what makes one PERSISTENT. It must be stable across sessions,
+        // because sectors are stored under it -- an id minted per run would
+        // write every session's edits to a fresh key and look exactly like
+        // nothing was ever saved. Clusters with no id are ephemeral and never
+        // touch the server: title-screen text, menu items, the name entry
+        // field. Those are the majority.
+        id : ( props && props.id ) || null,
+
+        // Whether unoccupied sectors of this cluster come from the world
+        // generator, or are simply empty.
+        //
+        // This is the difference between a "world" and a built thing, and it is
+        // a property of the cluster rather than a separate kind of object: a
+        // world is just a cluster whose extents are unbounded and whose empty
+        // space is generated. getSector() already creates sectors on demand at
+        // any coordinate, so unboundedness is the default behaviour -- what
+        // distinguishes a ship or an asteroid is that nothing fills the space
+        // you have not built in.
+        //
+        // Getting this wrong is not subtle: without it, hollowing out a ship
+        // would find asteroid rock inside it, because every unstored sector
+        // would be answered by the generator.
+        generated : !!( props && props.generated ),
+
         sectorHashSize_x : 8,
         sectorHashSize_y : 8,
         sectorHashSize_z : 8,
@@ -74,6 +103,34 @@ Voxelarium.Cluster = function( x, y, z, props ) {
 					near_sec.near_sectors[n ^ 1] = sector;
 				}
 			}
+
+			// Ask the server for this sector's contents, and do NOT wait for the
+			// answer. getSector() is synchronous and every caller expects a
+			// sector back immediately, so the sector is handed over empty and
+			// filled in when the reply lands -- loadSector sets the voxels and
+			// raises Flag_Render_Dirty, which is what makes the mesher redraw.
+			//
+			// Only persistent clusters load from the server. Without the id
+			// test, every ephemeral cluster would too -- a title screen built
+			// from createTextCluster would start requesting sectors for the
+			// word "Voxelarium", and storing any edit to it.
+			//
+			// Reached via Voxelarium.db rather than an import: cluster.js is
+			// imported by the db module's dependency graph, so importing it back
+			// here would be a cycle. It is also absent entirely in offline use,
+			// hence the optional chaining -- no world, no request, empty sector,
+			// exactly the behaviour before any of this existed.
+			if( !cluster.loggedSectorSource ) {
+				cluster.loggedSectorSource = true;
+				console.log( "[cluster] first sector: id=", JSON.stringify( cluster.id ),
+					"generated=", cluster.generated,
+					"| db=", !!Voxelarium.db,
+					"world=", !!Voxelarium.db?.world,
+					"loadSector=", typeof Voxelarium.db?.world?.loadSector );
+			}
+			if( cluster.id )
+				Voxelarium.db?.world?.loadSector?.( sector );
+
             return sector;
         }
         ,getSectorRef : function( is3dSpaceCoords, x, y, z ) {

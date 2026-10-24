@@ -1,5 +1,11 @@
 
 import {Voxelarium} from "./Voxelarium.core.js"
+// Explicit, rather than relying on globalThis.THREE: this module allocates a
+// couple of Vector3s at module scope for the player markers, which evaluates
+// during import and so would depend on three.loader.js having been imported
+// first. Most of src/ gets away with the global because it only touches THREE
+// inside functions or class fields.
+import THREE from "../three.loader.js"
 
 const sack = await( await import( "@d3x0r/sack-gui" ).then( (module)=>{
 		return module.sack;
@@ -11,6 +17,443 @@ const sack = await( await import( "@d3x0r/sack-gui" ).then( (module)=>{
 const WS = ( sack )?sack.WebSocket.Client : WebSocket;
 
 import {JSOX} from "jsox"
+import {encodeVoxels, decodeVoxels} from "./voxelCodec.mjs"
+
+// Sector voxels live as TYPE OBJECTS in sector.data.data, but travel as global
+// type indices. These two convert between them.
+//
+// The index map is rebuilt whenever the type table grows, because voxel types
+// stream in asynchronously (see voxels.js) -- a map built during the first
+// sector request would be missing most types by the time the second arrives.
+// Sectors whose payload referenced voxel types that had not loaded yet, held
+// with their bytes so they can be decoded again once those types arrive.
+//
+// Voxel types stream in one request at a time (src/voxels.js), so a sector can
+// easily arrive referencing a type that is still in flight -- type 119 for a
+// copper bar shows up long after sector 0,0,0 does. Without this the voxel
+// silently reads as Void.
+const deferredSectors = new Map();
+let deferredHooked = false;
+
+function hookTypeArrivals() {
+	if( deferredHooked ) return;
+	deferredHooked = true;
+	// voxels.js fires this on every Voxels.add(), i.e. once per type loaded.
+	Voxelarium.Voxels.on( "new", () => {
+		for( const [ sector, bytes ] of [ ...deferredSectors ] ) {
+			deferredSectors.delete( sector );
+			// Re-defers itself if types are STILL missing, so this converges
+			// rather than spinning.
+			bytesToSector( sector, bytes );
+		}
+		// Player markers wait on voxel type 200 the same way.
+		for( const [ id, msg ] of [ ...pendingPlayers ] ) {
+			pendingPlayers.delete( id );
+			updatePlayer( msg );     // re-pends itself if still not drawable
+		}
+	} );
+}
+
+// Rebuild a sector's mesh. Flag_Render_Dirty alone does nothing -- meshing in
+// this engine is imperative (MakeSectorRenderingData is called at startup and
+// on each edit, and nowhere else), so whoever changes voxels must also ask for
+// the rebuild. This is the sequence Sector.decode() uses for a wholesale
+// replace, face culling included.
+function remeshSector( sector ) {
+	try {
+		const mesher = sector.cluster?.mesher;
+		if( !mesher ) return;
+		sector.Flag_Render_Dirty = true;
+		mesher.SectorUpdateFaceCulling( sector, true );
+		mesher.MakeSectorRenderingData( sector );
+
+		// Neighbours too: whether a face is drawn depends on what is adjacent,
+		// so changing this sector changes which faces its neighbours show.
+		// Without this, streaming sectors leave solid seams between them.
+		for( const near of sector.near_sectors ) {
+			if( !near || !near.solid_geometry ) continue;
+			near.Flag_Render_Dirty = true;
+			mesher.SectorUpdateFaceCulling( near, true );
+			mesher.MakeSectorRenderingData( near );
+		}
+	} catch( err ) {
+		console.log( "remesh failed:", err.message );
+	}
+}
+
+// Types we are already waiting on for a texture, so one slow type does not
+// collect a handler per sector per retry.
+const awaitingTexture = new Set();
+
+// Sectors this client holds, so a sector pushed by the server (because another
+// client edited it) can be matched to the one we already have. Keyed the same
+// way the request map in remoteMethods.js is -- cluster id plus coordinates,
+// because sector coordinates are cluster-local and every body has a 0,0,0.
+const liveSectors = new Map();
+
+function sectorKey( cid, x, y, z ) {
+	return ( cid || "-" ) + ":" + x + "," + y + "," + z;
+}
+
+// ---- other players -------------------------------------------------------
+//
+// Each remote player is drawn as a single textured voxel cube, built the same
+// way the inventory builds its items: a geometry buffer with makeVoxCube in it,
+// meshed with the shared voxel material so it samples the texture atlas.
+
+const PLAYER_VOXEL_TYPE = Number( globalThis.process?.env?.VOX_PLAYER_VOXEL ) || 200;
+
+// makeVoxCube builds its corners at +/-size, so the cube spans 2*size. Sized
+// against the world's own voxel scale rather than a constant: at the editor's
+// voxelUnitSize of 0.1 a hardcoded 0.25 came out half a world unit across --
+// five voxels wide, which read as enormous next to the blocks.
+function playerCubeSize() {
+	const unit = db.world.currentCluster?.voxelUnitSize
+		|| Voxelarium.db?.world?.currentCluster?.voxelUnitSize || 0.1;
+	return unit / 2;                 // one voxel across
+}
+
+// Remote players are drawn on a deliberate delay, so there is always a sample
+// on BOTH sides of the moment being rendered and motion can be interpolated
+// linearly between them -- constant speed, no easing.
+//
+// This has to exceed the update interval or playback runs off the end of the
+// buffer and stalls until the next sample lands: that stall is what "advances
+// quickly then pauses" looks like. Moves are sent about every 500ms (the
+// db_delta gate in Voxelarium-Editor.js), so 600ms leaves a little headroom
+// for jitter. Raising the send rate is the real lever on latency here; this
+// only decides how much of it is spent waiting rather than guessing.
+const PLAYER_INTERP_DELAY =
+	Number( globalThis.process?.env?.VOX_INTERP_DELAY ) || 600;
+
+// Samples kept per player. Only the pair bracketing the render time is used;
+// the rest are headroom for out-of-order or bunched arrivals.
+const PLAYER_SAMPLE_HISTORY = 8;
+
+const otherPlayers = new Map();      // id -> { mesh, geometry }
+
+// Last position/facing broadcast, so a stationary camera does not emit a
+// message every tick. See Db.animate().
+const lastSent = { x:0, y:0, z:0, X:0, Y:0, Z:0 };
+let everSent = false;
+
+// Scratch for building the orientation matrix, so a position update does not
+// allocate.
+const markerEye = new THREE.Vector3();
+const markerTarget = new THREE.Vector3();
+
+function playerMarker( id ) {
+	let marker = otherPlayers.get( id );
+	if( marker ) return marker;
+
+	const shader = Voxelarium.geometryShader;
+	const scene = Voxelarium.worldScene;
+	const type = Voxelarium.Voxels.types[ PLAYER_VOXEL_TYPE ];
+	// All three arrive asynchronously -- the scene and material when the editor
+	// gets that far, the voxel type when it streams in. Returning null is fine;
+	// the next position update will try again.
+	if( !shader || !scene || !type ) return null;
+
+	const geometry = Voxelarium.Settings.use_basic_material
+		? Voxelarium.GeometryBasicBuffer()
+		: Voxelarium.GeometryBuffer( { edgeColorOrder: "rgb" } );
+	geometry.makeVoxCube( playerCubeSize(), type );
+
+	const mesh = new THREE.Mesh( geometry.geometry, shader );
+	mesh.frustumCulled = false;      // it is one cube; culling it costs more than drawing it
+	mesh.matrixAutoUpdate = false;
+	scene.add( mesh );
+
+	// `samples` is a short history of timestamped positions; tickPlayers()
+	// plays it back on a delay, interpolating linearly between the two that
+	// bracket the render time.
+	//
+	// `clockOffset` maps the sender's clock onto ours. The two machines are not
+	// synchronised, so it is estimated as the smallest (arrival - sent) seen so
+	// far: the sample that took the least time in transit is the one least
+	// contaminated by queueing, which makes min a better estimator than an
+	// average here.
+	marker = { mesh, geometry,
+		samples: [],
+		clockOffset: null,
+		cur: { x:0, y:0, z:0, fx:0, fy:0, fz:-1 },
+		placed: false };
+	otherPlayers.set( id, marker );
+	console.log( "player", id, "appeared" );
+	return marker;
+}
+
+// Players announced before we could draw them -- the marker needs the scene,
+// the material and voxel type 200, and the type streams in like any other. A
+// player who never moves would otherwise stay invisible forever, since nothing
+// else would retry.
+const pendingPlayers = new Map();
+
+function updatePlayer( msg ) {
+	const marker = playerMarker( msg.id );
+	if( !marker ) {
+		if( msg.pos ) { pendingPlayers.set( msg.id, msg ); hookTypeArrivals(); }
+		return;
+	}
+	pendingPlayers.delete( msg.id );
+	if( !msg.pos ) return;
+
+	const now = Date.now();
+	// announce() has no timestamp -- it reports a stored position, not a move.
+	// Treat it as "now" so it still seeds the buffer.
+	const sent = msg.t || now;
+
+	const offset = now - sent;
+	if( marker.clockOffset === null || offset < marker.clockOffset )
+		marker.clockOffset = offset;
+
+	const last = marker.samples[ marker.samples.length - 1 ];
+	marker.samples.push( {
+		t: sent,
+		x: msg.pos.x, y: msg.pos.y, z: msg.pos.z,
+		// Keep the previous facing when a message carries none, so the cube
+		// does not snap to a default direction.
+		fx: msg.rot?.x ?? last?.fx ?? 0,
+		fy: msg.rot?.y ?? last?.fy ?? 0,
+		fz: msg.rot?.z ?? last?.fz ?? -1,
+	} );
+	while( marker.samples.length > PLAYER_SAMPLE_HISTORY ) marker.samples.shift();
+
+	// Throttled trace: proves updates are arriving and shows where the marker
+	// is being put, which separates "not receiving" from "receiving but out of
+	// view".
+	if( !marker.lastTrace || now - marker.lastTrace > 2000 ) {
+		marker.lastTrace = now;
+		console.log( "player", msg.id, "->",
+			msg.pos.x.toFixed(2)+","+msg.pos.y.toFixed(2)+","+msg.pos.z.toFixed(2),
+			"| me at", Voxelarium.camera.matrix.origin.x.toFixed(2)+","
+			+ Voxelarium.camera.matrix.origin.y.toFixed(2)+","
+			+ Voxelarium.camera.matrix.origin.z.toFixed(2),
+			"| samples", marker.samples.length );
+	}
+
+	// First sighting: draw it immediately rather than waiting out the
+	// interpolation delay with an invisible cube at the origin.
+	if( !marker.placed ) {
+		marker.placed = true;
+		const s = marker.samples[ 0 ];
+		marker.cur.x = s.x; marker.cur.y = s.y; marker.cur.z = s.z;
+		marker.cur.fx = s.fx; marker.cur.fy = s.fy; marker.cur.fz = s.fz;
+		drawMarker( marker );
+	}
+}
+
+function drawMarker( marker ) {
+	const c = marker.cur;
+	const m = marker.mesh.matrix;
+	// lookAt sets only the rotation basis, so the translation is written after
+	// -- the other order discards the position.
+	markerEye.set( c.x, c.y, c.z );
+	markerTarget.set( c.x + c.fx, c.y + c.fy, c.z + c.fz );
+	m.lookAt( markerEye, markerTarget, THREE.Vector3Up );
+	m.origin.set( c.x, c.y, c.z );
+	marker.mesh.matrixWorldNeedsUpdate = true;
+}
+
+// Called every frame from the editor's loop. Eases each marker toward the last
+// reported position instead of teleporting it twice a second.
+//
+// Exponential smoothing, NOT extrapolation: this always renders slightly
+// behind where the other player actually is. Projecting forward from their
+// velocity would remove that lag, but it needs a shared clock to know how stale
+// a sample is -- see the note on updatePlayer.
+// A function declaration, not `db.tickPlayers = ...`: `const db = new Db()` is
+// near the bottom of this file, so assigning onto db up here would run in its
+// temporal dead zone and throw on import. The class exposes it as a method.
+function tickPlayerMarkers( delta ) {
+	if( !otherPlayers.size ) return;
+	const now = Date.now();
+
+	for( const marker of otherPlayers.values() ) {
+		if( !marker.placed || marker.samples.length === 0 ) continue;
+
+		// The moment we are drawing: PLAYER_INTERP_DELAY in the past, expressed
+		// on the sender's clock so it can be compared with sample timestamps.
+		const renderT = now - ( marker.clockOffset || 0 ) - PLAYER_INTERP_DELAY;
+
+		const s = marker.samples;
+		let a = null, b = null;
+		for( let i = s.length - 1; i > 0; i-- ) {
+			if( s[ i - 1 ].t <= renderT && renderT <= s[ i ].t ) {
+				a = s[ i - 1 ]; b = s[ i ];
+				break;
+			}
+		}
+
+		const c = marker.cur;
+		if( a && b ) {
+			// Linear between the bracketing pair: constant speed across the
+			// gap, which is what makes motion read as travel rather than as
+			// easing. The span is the sender's own interval, so network jitter
+			// does not change the playback rate.
+			const span = b.t - a.t;
+			const f = span > 0 ? ( renderT - a.t ) / span : 1;
+			c.x = a.x + ( b.x - a.x ) * f;
+			c.y = a.y + ( b.y - a.y ) * f;
+			c.z = a.z + ( b.z - a.z ) * f;
+			c.fx = a.fx + ( b.fx - a.fx ) * f;
+			c.fy = a.fy + ( b.fy - a.fy ) * f;
+			c.fz = a.fz + ( b.fz - a.fz ) * f;
+		} else {
+			// No bracketing pair: either the buffer has not filled yet, or the
+			// player stopped sending (standing still) and playback has run past
+			// the newest sample. Hold the nearest end rather than guessing --
+			// extrapolating here is what produces overshoot-and-snap.
+			const edge = renderT <= s[ 0 ].t ? s[ 0 ] : s[ s.length - 1 ];
+			c.x = edge.x; c.y = edge.y; c.z = edge.z;
+			c.fx = edge.fx; c.fy = edge.fy; c.fz = edge.fz;
+		}
+		drawMarker( marker );
+	}
+}
+
+function removePlayer( id ) {
+	const marker = otherPlayers.get( id );
+	if( !marker ) return;
+	otherPlayers.delete( id );
+	Voxelarium.worldScene?.remove( marker.mesh );
+	marker.mesh.geometry?.dispose?.();
+	console.log( "player", id, "left" );
+}
+
+function refreshTypeIndex() {
+	// Rebuilt every call, deliberately.
+	//
+	// An earlier version cached it and only rebuilt when types.length changed.
+	// That is not enough: voxels.js assigns `Voxelarium.Voxels.types[n] = eval(...)`
+	// as each voxel loads, REPLACING entries at existing indices. Same length,
+	// new object identities, stale map -- and a stale map means a lookup miss,
+	// which this code writes out as Void. Silent data loss on save.
+	//
+	// It is a few hundred Map.set calls and only runs when a sector is stored,
+	// so caching it bought nothing worth that risk.
+	const types = Voxelarium.Voxels.types;
+	const map = new Map();
+	types.forEach( ( t, i ) => { if( t && !map.has( t ) ) map.set( t, i ); } );
+	return map;
+}
+
+function sectorToBytes( sector ) {
+	const d = sector?.data?.data;
+	if( !d ) throw new Error( "sector has no voxel data to encode" );
+	const map = refreshTypeIndex();
+	const idx = new Uint16Array( d.length );
+	const unmapped = new Map();
+	let solid = 0;
+	for( let n = 0; n < d.length; n++ ) {
+		const t = d[ n ];
+		const i = map.get( t );
+		if( i === undefined && t && t !== Voxelarium.Voxels.types[ 0 ] ) {
+			// A voxel with a real type that is NOT in the type table by object
+			// identity. It would be written out as Void and the block would
+			// vanish on the next load -- silent data loss, and invisible
+			// because the local copy still looks right until you reload.
+			const name = t.name || t.VoxelTypeName || "?";
+			unmapped.set( name, ( unmapped.get( name ) || 0 ) + 1 );
+		} else if( i ) solid++;
+		idx[ n ] = i === undefined ? 0 : i;
+	}
+	if( unmapped.size )
+		console.log( "ENCODE LOSS in sector",
+			sector.pos.x+","+sector.pos.y+","+sector.pos.z, "->",
+			[ ...unmapped ].map( ( [ n, c ] ) => n + " x" + c ).join( ", " ),
+			"not in the type table; written as Void.",
+			"table has", Voxelarium.Voxels.types.length, "entries" );
+	else
+		console.log( "encode sector", sector.pos.x+","+sector.pos.y+","+sector.pos.z,
+			"-", solid, "solid voxels" );
+	return encodeVoxels( idx );
+}
+
+function bytesToSector( sector, bytes ) {
+	const d = sector?.data?.data;
+	if( !d ) { console.log( "sector arrived before its storage was allocated" ); return false; }
+	const idx = decodeVoxels( bytes );
+	const types = Voxelarium.Voxels.types;
+	const n = Math.min( idx.length, d.length );
+	if( idx.length !== d.length )
+		console.log( "sector size mismatch: got", idx.length, "voxels, sector holds", d.length );
+	// Decoding maps a global type INDEX back to the type OBJECT, and the type
+	// table streams in asynchronously -- a sector can arrive before the types
+	// it references. Count what actually resolved, because an unresolved type
+	// silently becomes Void and a half-loaded one is solid to the raycast while
+	// contributing no geometry to the mesh. Either shows up as "the raw voxels
+	// and the mesh disagree" rather than as an error.
+	const missing = new Map();
+	const untextured = new Set();
+	let solid = 0;
+	for( let i = 0; i < n; i++ ) {
+		const want = idx[ i ];
+		const t = types[ want ];
+		if( want && !t ) missing.set( want, ( missing.get( want ) || 0 ) + 1 );
+		else if( want ) {
+			solid++;
+			// A type can exist without its texture yet. Voxels.add() fires
+			// "new" while the .js file is being eval'd; the PNG is fetched
+			// afterwards, and only then are t.image and textureCoords set. A
+			// mesh built in that window has nothing to sample, which is why a
+			// restored block appeared untextured until some later edit forced
+			// a rebuild.
+			if( !t.image ) untextured.add( t );
+		}
+		d[ i ] = t || types[ 0 ];
+	}
+
+	// Remesh again once each missing texture arrives. Each type fires its own
+	// "load" after the atlas add (see voxels.js), which is the only signal that
+	// textureCoords are usable.
+	for( const t of untextured ) {
+		if( awaitingTexture.has( t ) ) continue;
+		awaitingTexture.add( t );
+		t.on( "load", () => {
+			awaitingTexture.delete( t );
+			remeshSector( sector );
+		} );
+	}
+	if( untextured.size )
+		console.log( "sector", sector.pos.x+","+sector.pos.y+","+sector.pos.z,
+			"has", untextured.size, "type(s) without a texture yet"
+			+ " - will remesh when they arrive" );
+	if( missing.size ) {
+		// The sector references types that have not streamed in yet. Those
+		// voxels are Void for now, which is a DISPLAY problem -- but if the
+		// sector were saved in this state the Void would be written back and
+		// the blocks destroyed for good. So remember the payload, re-apply it
+		// as types arrive, and refuse to store until it resolves.
+		// Announce the hold once, not on every retry -- this is re-entered each
+		// time any voxel type loads, which is hundreds of times.
+		if( !sector.unresolvedTypes )
+			console.log( "sector", sector.pos.x+","+sector.pos.y+","+sector.pos.z,
+				"references types not loaded yet ->", [ ...missing ]
+					.map( ( [ t, c ] ) => t + " x" + c ).join( ", " ),
+				"- holding for retry, saving disabled for this sector" );
+		sector.unresolvedTypes = true;
+		deferredSectors.set( sector, bytes );
+		hookTypeArrivals();
+	} else if( sector.unresolvedTypes ) {
+		sector.unresolvedTypes = false;
+		console.log( "sector", sector.pos.x+","+sector.pos.y+","+sector.pos.z,
+			"fully resolved; saving re-enabled" );
+	}
+	// Rebuild the mesh. Setting Flag_Render_Dirty is NOT enough: nothing polls
+	// it. Meshing is imperative in this engine -- MakeSectorRenderingData is
+	// called explicitly at startup (Voxelarium-Editor.js) and on each edit
+	// (gameMouse.js), and nowhere else. A sector filled from the network
+	// therefore kept whatever mesh it had, which is why the cursor could pick
+	// solid voxels in empty-looking space and why right-clicking "revealed"
+	// blocks: the edit path called the mesher for us.
+	//
+	// This is the same sequence Sector.decode() uses after replacing data
+	// wholesale, face culling included -- culling is not recomputed per frame,
+	// it is recomputed by whoever replaces the voxels.
+	remeshSector( sector );
+	return true;
+}
 
 const l = {
 	playerId : localStorage.getItem( "playerId" ),
@@ -45,9 +488,49 @@ class Db  {
 			events[a](b);
 		}
 	}
+	// Called every frame; eases remote player markers toward their last
+	// reported position.
+	tickPlayers( delta ) { tickPlayerMarkers( delta ); }
+
+	// Called about twice a second from the editor's frame loop.
+	//
+	// This is the LIVE animate. There is another `db.animate = function()`
+	// further down the file that looks like the implementation -- it sits
+	// inside a /* */ block opening at line 756 and is never evaluated, so
+	// assigning the behaviour there did nothing and no position was ever sent.
+	// (The dead `loadWorld( cb )` call around line 333 is in the same
+	// situation.) Put live behaviour in the class.
 	animate() {
-		// called every half second during animation loop
-		// this allows sending/retreiving external player positions.
+		const m = Voxelarium.camera?.matrix;
+		if( !m || !db.world.id || !db.websocket?.send ) return;
+
+		const o = m.origin;
+		const fwd = m.forward;
+		// `everSent` rather than NaN sentinels: `Math.abs(x - NaN) > eps` is
+		// always false, so a NaN-initialised comparison never fires the first
+		// update and remote players sit at their last stored position.
+		const moved = !everSent
+			|| Math.abs( o.x - lastSent.x ) > 0.001
+			|| Math.abs( o.y - lastSent.y ) > 0.001
+			|| Math.abs( o.z - lastSent.z ) > 0.001
+			|| Math.abs( fwd.x - lastSent.X ) > 0.001
+			|| Math.abs( fwd.y - lastSent.Y ) > 0.001
+			|| Math.abs( fwd.z - lastSent.Z ) > 0.001;
+
+		if( moved ) {
+			everSent = true;
+			lastSent.x = o.x; lastSent.y = o.y; lastSent.z = o.z;
+			lastSent.X = fwd.x; lastSent.Y = fwd.y; lastSent.Z = fwd.z;
+			// `t` is stamped where the move ORIGINATED. Receivers use the gaps
+			// between these to get the true interval between samples -- using
+			// local arrival times instead folds network jitter into the
+			// playback speed, which is visible as uneven motion.
+			db.websocket.send( { op:"move", t:Date.now(),
+				pos:{ x:o.x, y:o.y, z:o.z },
+				rot:{ x:fwd.x, y:fwd.y, z:fwd.z } } );
+		}
+		// `forward` hands back a pooled vector; release it.
+		if( fwd?.delete ) fwd.delete();
 	}
 	player = {
 		positionUpdate : false,
@@ -77,30 +560,135 @@ class Db  {
 		set cluster(val) {
 			db.world.currentCluster = val;
 		},
+        // cb/required are optional. init() calls this WITHOUT them and starts
+        // the voxel-type load itself, so the two run in parallel: a world id is
+        // not needed to load voxel types, and putting a network round trip in
+        // front of them delays every callback the editor's setup hangs off.
         loadWorld( id,cb,required ) {
             return db.websocket.loadWorld(id).then( (world)=>{
                 db.world.id = world.id;
-                console.log( "should load voxels from the world itself...")
-                initialVoxelTypeLoad(cb,required)
-
-            }).catch( (id)=>{
-                db.world.id = id;
-                initialVoxelTypeLoad(cb,required)
+                console.log( "world:", world.id, world.type, "seed", world.seed,
+                    world.types ? ( "types " + world.types.join( "," ) ) : "" );
+                // Everything created while we had no world id is waiting.
+                const waiting = db.world.pendingSectors.splice( 0 );
+                if( waiting.length )
+                    console.log( "requesting", waiting.length, "sectors held during startup" );
+                for( const sector of waiting ) db.world.loadSector( sector );
+                if( cb ) initialVoxelTypeLoad(cb,required)
+                return world;
+            }).catch( (err)=>{
+                // Used to assign the rejection value to db.world.id, which left
+                // an Error object posing as a world id and made every later
+                // load/store quietly address a world that cannot exist. Carry
+                // on without a world instead -- the editor still runs, it just
+                // has nothing to persist to.
+                console.log( "no world available:", err?.message || err,
+                    "- sectors will not load or save this session" );
+                db.world.id = null;
+                // Nothing will ever load these; drop them rather than leak a
+                // reference to every sector the session creates.
+                db.world.pendingSectors.length = 0;
+                if( cb ) initialVoxelTypeLoad(cb,required)
+                return null;
             })
         },
+		// Sectors requested before the world id arrives. The cluster is built
+		// during startup, well before loadWorld resolves, so without this every
+		// sector created in that window would be dropped and stay empty for the
+		// life of the session -- and those are exactly the sectors around the
+		// player's spawn.
+		pendingSectors : [],
+
+		// A sector pushed by the server after someone else edited it. Nothing
+		// here asked for it, so it is matched against the sectors we hold.
+		applySectorPush( msg ) {
+			if( !msg?.data || !msg.pos ) return;
+			const sector = liveSectors.get(
+				sectorKey( msg.cid, msg.pos.x, msg.pos.y, msg.pos.z ) );
+			if( !sector ) {
+				// We do not have this sector loaded; nothing to update. It will
+				// come down with current contents whenever we do load it.
+				return;
+			}
+			console.log( "<~ pushed sector", msg.pos.x+","+msg.pos.y+","+msg.pos.z,
+				"from another client -", msg.data.length+"B" );
+			bytesToSector( sector, msg.data );
+		},
+
 		loadSector( into ) {
-			//console.log( "loadsomething:", into );
-			db.send( {op:"load", wid:this.id, pos:into.pos  } );	
+			if( !db.websocket?.loadSector ) return Promise.resolve( into );
+			liveSectors.set( sectorKey( into.cluster?.id,
+				into.pos.x, into.pos.y, into.pos.z ), into );
+			if( !db.world.id ) {
+				db.world.pendingSectors.push( into );
+				return Promise.resolve( into );
+			}
+			const pos = { x:into.pos.x, y:into.pos.y, z:into.pos.z };
+			// The cluster id and its sector dimensions both travel. Sector
+			// coordinates are cluster-LOCAL, so every body has a sector at
+			// 0,0,0 and a key without the cluster would collide across bodies.
+			// Dimensions travel because they are per-cluster too -- a text
+			// cluster is 8x8x1, the editor's world cluster is 32x32x32 -- so
+			// the generator cannot assume a size.
+			const cid = into.cluster?.id || null;
+			const size = into.cluster?.sectorSizeX;
+			// Only a generated cluster gets generator content on a miss.
+			const generated = !!into.cluster?.generated;
+			console.log( "-> load sector", pos.x+","+pos.y+","+pos.z,
+				"cid", cid, "size", size, "gen", generated );
+			return db.websocket.loadSector( db.world.id, pos, cid, size, generated ).then( (msg)=>{
+				console.log( "<- sector", pos.x+","+pos.y+","+pos.z,
+					msg.error ? ("error: "+msg.error)
+						: ( (msg.empty?"empty":(msg.data?.length+"B")) + (msg.modified?" stored":" generated") ) );
+				// `empty` means a uniform sector -- nothing to unpack, and the
+				// mesher has nothing to do with it either.
+				if( msg.data && !msg.empty ) bytesToSector( into, msg.data );
+				return into;
+			}).catch( (err)=>{
+				console.log( "sector", pos.x+","+pos.y+","+pos.z,
+					"did not load:", err?.message || err );
+				return into;
+			});
 		},
 		storeSector( sector ) {
-            db.send( {op:"store", wid:this.id, sector:sector.stringify() })
+			if( !db.world.id ) {
+				console.log( "not saving sector: no world assigned yet" );
+				return;
+			}
+			if( !db.websocket?.storeSector ) return;
+			if( !sector.cluster?.id ) return;      // ephemeral cluster, nothing to persist
+			if( sector.unresolvedTypes ) {
+				// Saving now would write Void over voxels whose types simply
+				// have not downloaded yet -- destroying blocks that are safely
+				// on disk. Refuse until the retry path resolves them.
+				console.log( "NOT saving sector",
+					sector.pos.x+","+sector.pos.y+","+sector.pos.z,
+					"- still waiting on voxel types; your edit is not persisted" );
+				return;
+			}
+			console.log( "-> store sector",
+				sector.pos.x+","+sector.pos.y+","+sector.pos.z,
+				"cid", sector.cluster.id );
+			try {
+				db.websocket.storeSector( db.world.id,
+					{ x:sector.pos.x, y:sector.pos.y, z:sector.pos.z },
+					sectorToBytes( sector ), sector.GeneratorVersion,
+					sector.cluster.id );
+			} catch( err ) {
+				console.log( "could not encode sector for storage:", err.message );
+			}
 		},
 		voxelInfo: null
 	}
 
 	constructor() {
-		//
-		l.playerId = "none";
+		// Do NOT reset playerId here. `l.playerId` is read from localStorage at
+		// module load (see the top of this file), and this used to overwrite it
+		// with the string "none" before connect() ever ran -- so a perfectly
+		// good stored id became a literal "none" in the connect URL, the server
+		// looked up a pawn called "none", missed, and minted a new one. The
+		// identity was being persisted correctly the whole time and thrown away
+		// microseconds later.
 		if( this.websocket ) {
 			this.connect( this.websocket );
 		}
@@ -108,9 +696,26 @@ class Db  {
 	connect(  info ) {
 		console.log( "can use info?", info );
 		const addr = location.hostname;//(info.svc.addr.addr[0].family === "IPv4")?info.svc.addr.addr[0].address:"["+info.asvc.addr.addr[0].address+"]"
-		const zzzz = (location.protocol==="https:"?"wss://":"ws://") + addr + ":" + info.svc.addr.port  + "/" + (info.svc.key[0] + '/~'+ info.svc.key[1]) ;
-		console.log( "zzz would be", zzzz )
-		const ws = this.websocket = makeSocket( (location.protocol==="https:"?"wss://":"ws://") + addr + ":" + info.svc.addr.port  + "/" + (info.svc.key[0] + '/~'+ info.svc.key[1])  , "VOXDB" );
+
+		// The server reads everything after '~' and uses it as an object-storage
+		// id: `l.storage.get( ws.url.split("~")[1] )` in server/db.mjs. So this
+		// slot has to carry OUR PAWN ID, not the login service key that used to
+		// go here -- a service key is a fresh per-session value, so the lookup
+		// always missed and createPawn ran every single connect. That is why a
+		// new world appeared each launch, and why server.os filled with pawns.
+		//
+		// playerId is written to localStorage from the server's init reply (see
+		// handleMessage below), so the first ever connect sends the service key,
+		// gets an id back, and every connect after that reclaims the same pawn.
+		// "none" was the placeholder this file used to assign over the stored
+		// id; reject it explicitly so a localStorage file already holding it
+		// cannot keep asking the server for a pawn by that name.
+		const known = ( l.playerId && l.playerId !== "none" ) ? l.playerId : null;
+		const ident = known || info.svc.key[1];
+		const url = (location.protocol==="https:"?"wss://":"ws://") + addr + ":"
+			+ info.svc.addr.port + "/" + info.svc.key[0] + '/~' + ident;
+		console.log( "connecting as", known ? "known pawn " + ident : "new player" );
+		const ws = this.websocket = makeSocket( url, "VOXDB" );
 		this.player.name = info.name;
 		l.serviceId = info.svc.key;
 		if( ws ) {
@@ -138,10 +743,35 @@ class Db  {
 	}
 	init(cb,required) {
 		if( required ) l.requiredLoad = required;
-		if( this.connected )
+		// Ask for a world before loading voxel types. This used to call
+		// initialVoxelTypeLoad directly, so db.world.loadWorld never ran at all
+		// and db.world.id stayed null for the whole session -- which is why
+		// editing a voxel sent {op:"store", wid:null} and the server answered
+		// "missing world id". (The one live-looking loadWorld call further down
+		// this file sits inside a /* */ block that opens at line 313.)
+		//
+		// Passing null lets the server decide: it reuses the world already on
+		// the pawn, and only creates one if the pawn has never had any.
+		//
+		// Deliberately NOT awaited. An earlier version chained the voxel load
+		// behind this request, which put a round trip in front of every
+		// callback the editor's setup depends on. The world id is only needed
+		// when a sector is loaded or stored, which is far later than this.
+		// VOX_WORLD joins a specific world instead of whichever one the pawn
+		// last used. Needed to put two different pawns in the same world --
+		// without it a fresh pawn is always given a brand new one -- and it is
+		// the mechanism a world selector or a portal would use.
+		const joinWorld = globalThis.process?.env?.VOX_WORLD || null;
+		if( joinWorld ) console.log( "joining world", joinWorld );
+
+		const start = ()=>{
+			db.world.loadWorld( joinWorld );
 			initialVoxelTypeLoad(cb,required);
+		};
+		if( this.connected )
+			start();
 		else
-			this.onComplete = ()=>initialVoxelTypeLoad(cb,required);
+			this.onComplete = start;
 	}
 	send( msg_ ) {
 		const msg = JSOX.stringify( msg_ );
@@ -157,6 +787,15 @@ class Db  {
 				try {
 				var f = new Function( "JSON", "localStorage", msg.code );
 				f.call( this.websocket, JSOX, localStorage );
+				// remoteMethods.js is eval'd with only JSOX and localStorage in
+				// scope, so it cannot reach Voxelarium. Hand it a hook for
+				// sectors the server pushes at us when another client in this
+				// world makes an edit.
+				this.websocket.onSectorPush = ( msg )=>db.world.applySectorPush( msg );
+				this.websocket.onPlayer = ( msg )=>{
+					if( msg.op === "playerGone" ) removePlayer( msg.id );
+					else updatePlayer( msg );
+				};
 				console.log( "Call oncomplete:", this.onComplete );
 				this.connected = true;
 				if( this.onComplete ) {
@@ -170,9 +809,16 @@ class Db  {
 			l.name = msg.name;
 			db.on("name");
 		} else {
-			console.log( "db.websocket should be set?");
-			db.pawn.handleMessage( msg );
-			//db.websocket.handleMessage( msg );
+			// Was db.pawn.handleMessage -- but the client Db has no `pawn`, so
+			// every message that was not init/ident died here with a TypeError.
+			// The handler is the one remoteMethods.js installs on the socket at
+			// init (it assigns this.handleMessage, with `this` bound to the
+			// websocket), which is what the commented-out line beneath always
+			// said. Sector and world replies both arrive through here.
+			if( db.websocket && db.websocket.handleMessage )
+				db.websocket.handleMessage( msg );
+			else
+				console.log( "no socket handler installed yet for:", msg.op );
 		}
 	}
 	
@@ -308,7 +954,52 @@ db.init = function( cb ) {
     //db.player.local.path("id").put( new Date().getTime() )
 }
 
+// Called from the editor's frame loop about twice a second.
+//
+// Sends our position when it has actually moved, so other clients can draw a
+// marker for us. The threshold matters: without it this writes a message every
+// half second forever, for a camera standing still.
+// `everSent` rather than sentinel values: initialising these to NaN and
+// comparing with `Math.abs(x - NaN) > threshold` is always FALSE, so the first
+// update never fired and remote players stayed at the pawn's stored position
+// until someone happened to move.
+const lastSent = { x:0, y:0, z:0, X:0, Y:0, Z:0 };
+let everSent = false;
+
+let animateLogged = false;
 db.animate = function() {
+    const m = Voxelarium.camera?.matrix;
+    if( !animateLogged ) {
+        animateLogged = true;
+        console.log( "[animate] first tick: matrix=", !!m,
+            "world=", db.world.id, "send=", typeof db.websocket?.send );
+    }
+    if( !m || !db.world.id || !db.websocket?.send ) return;
+
+    const o = m.origin;
+    const fwd = m.forward;
+    const moved = !everSent
+               || Math.abs( o.x - lastSent.x ) > 0.001
+               || Math.abs( o.y - lastSent.y ) > 0.001
+               || Math.abs( o.z - lastSent.z ) > 0.001
+               || Math.abs( fwd.x - lastSent.X ) > 0.001
+               || Math.abs( fwd.y - lastSent.Y ) > 0.001
+               || Math.abs( fwd.z - lastSent.Z ) > 0.001;
+
+    if( moved ) {
+        everSent = true;
+        lastSent.x = o.x; lastSent.y = o.y; lastSent.z = o.z;
+        lastSent.X = fwd.x; lastSent.Y = fwd.y; lastSent.Z = fwd.z;
+        db.websocket.send( { op:"move",
+            pos:{ x:o.x, y:o.y, z:o.z },
+            rot:{ x:fwd.x, y:fwd.y, z:fwd.z } } );
+    }
+    // `forward` hands back a pooled vector; release it, as voxel_inventory.js
+    // does.
+    if( fwd?.delete ) fwd.delete();
+};
+
+db.animateOld = function() {
     //db.player.put( {position:Voxelarium.camera.position} )
     if( !db.player.global )
         return;

@@ -99,6 +99,36 @@ const consts = {
 	Object.defineProperty(consts[key], "y", { writable: false })
 	Object.defineProperty(consts[key], "z", { writable: false })
 })
+
+// Publish the direction constants on THREE itself.
+//
+// Call sites throughout the project -- the mesher normal tables in
+// mesher.basic.js / geometrybuffer*.js / BasicBuffer.js, the lookAt() calls in
+// every Voxelarium-Editor*.js, VoxelariumViveController.js -- all reference
+// THREE.Vector3Up, THREE.Vector3Forward and friends. Nothing ever put them
+// there, so every one of those reads was `undefined`, silently.
+//
+// What that cost: geometrybuffer.addPoint falls back to (0,0,1) when its
+// normal argument is falsy, so EVERY voxel face in the world was normalled
+// +Z regardless of which way it faced. Flat ambient and directional light hide
+// that completely -- a directional light has a constant L, so N.L is uniform
+// and the world just looks evenly lit. A point or spot light does not: L
+// varies per fragment, so N.L crosses zero on the plane through the light
+// perpendicular to N. With N pinned to +Z that plane is `z = light.z`, and
+// where it meets the ground you get a dead-straight, sub-voxel terminator at
+// constant world Z that follows the player and never rotates with the camera.
+// That is the "slicing plane" artifact.
+//
+// Ahead/Behind/Above/Below are aliases the mesher's table asks for by those
+// names; they match the matrix getters (forward/backward/up/down) and
+// RelativeVoxelOrds.INFRONT === AHEAD.
+Object.assign( THREE, consts, {
+	Vector3Ahead  : Vector3Forward,
+	Vector3Behind : Vector3Backward,
+	Vector3Above  : Vector3Up,
+	Vector3Below  : Vector3Down,
+} );
+
 export {consts}
 var oldProto = THREE.Matrix4.prototype;
 var oldMatrixContructor = THREE.Matrix4.prototype.constructor;

@@ -120,8 +120,10 @@ let moveSpeed = ( 1*kmph ) /runScalar ;
 
 		rotateStart.set( event.clientX, event.clientY );
 
-		document.addEventListener( 'mousemove', onMouseMove, false );
-		document.addEventListener( 'mouseup', onMouseUp, false );
+		//console.log( "Mouse Down(2) Event Register-----------------------------------");
+
+		//document.addEventListener( 'mousemove', onMouseMove, false );
+		//document.addEventListener( 'mouseup', onMouseUp, false );
 
 	}
 
@@ -131,13 +133,13 @@ let moveSpeed = ( 1*kmph ) /runScalar ;
 
 		event.preventDefault();
 
-                if( "movementX" in event ) {
-		rotateDelta.set( event.movementX, event.movementY );
-
-               }else      {
-		rotateEnd.set( event.clientX, event.clientY );
-		rotateDelta.subVectors( rotateEnd, rotateStart );
-                }
+		if( "movementX" in event ) {
+			rotateDelta.set( event.movementX, event.movementY );
+			//console.trace( "Relative move:", event.movementX, event.movementY )
+		}else      {
+			rotateEnd.set( event.clientX, event.clientY );
+			rotateDelta.subVectors( rotateEnd, rotateStart );
+		}
 
         rotateDelta.x = 16 * (rotateDelta.x / window.innerWidth)
         rotateDelta.y = 16 * (rotateDelta.y / window.innerHeight)
@@ -326,7 +328,7 @@ function onTouchEnd( e ) {
 	if( scope.domElement ) {
     	scope.domElement.removeEventListener( 'contextmenu', ignore, false );
     	scope.domElement.removeEventListener( 'mousedown', onMouseDown, false );
-	scope.domElement.removeEventListener( 'mousemove', onMouseMove, false );
+		scope.domElement.removeEventListener( 'mousemove', onMouseMove, false );
     	scope.domElement.removeEventListener( 'mousewheel', onMouseWheel, false );
     	scope.domElement.removeEventListener( 'DOMMouseScroll', onMouseWheel, false ); // firefox
     	//window.removeEventListener( 'keydown', onKeyDown, false );
@@ -338,11 +340,12 @@ function onTouchEnd( e ) {
 	enabled = true;
 	if( scope.domElement ) {
     	scope.domElement.addEventListener( 'contextmenu', ignore, false );
+		console.log( "Mouse Down Event Register-----------------------------------");
     	scope.domElement.addEventListener( 'mousedown', onMouseDown, false );
-	scope.domElement.addEventListener( 'mousemove', onMouseMove, false );
+		scope.domElement.addEventListener( 'mousemove', onMouseMove, false );
     	scope.domElement.addEventListener( 'mousewheel', onMouseWheel, false );
       	scope.domElement.addEventListener( 'touchstart', onTouchStart, false );
-	scope.domElement.addEventListener( 'touchmove', onTouchMove, false );
+		scope.domElement.addEventListener( 'touchmove', onTouchMove, false );
       	scope.domElement.addEventListener( 'touchend', onTouchEnd, false );
 
 

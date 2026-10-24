@@ -188,6 +188,7 @@ export function GridGeometryBuffer( options = {} ) {
         this.in_Flags[u4 + 1] = flat ? 255 : 0;
         this.in_Flags[u4 + 2] = dt   ? 255 : 0;
         this.in_Flags[u4 + 3] = 0;
+
         this.in_Modulous[u3 + 0] = mod[0];
         this.in_Modulous[u3 + 1] = mod[1];
         this.in_Modulous[u3 + 2] = 0;//mod.z;
@@ -196,7 +197,7 @@ export function GridGeometryBuffer( options = {} ) {
             id:this.used++,
             normalBuffer:this.normal.subarray(u3,u3+3),
             vertBuffer:this.position.subarray(u3,u3+3),
-		type1:type1, type2:type2, typeDelta:typeDelta, // saved just as meta for later
+            type1:type1, type2:type2, typeDelta:typeDelta, // saved just as meta for later
         }
         this.resultedPoints.push(result);
         return result;
@@ -344,15 +345,33 @@ export function GridGeometryBuffer( options = {} ) {
          this.addPoint( P4, undefined, undefined, color, faceColor, norm, pow, false, false, false, [max,max] );
          this.addPoint( P3, undefined, undefined, color, faceColor, norm, pow, false, false, false, [min,max] );
      }
-     buffer.AddQuadTexture = function( norm, P1,P2,P3,P4,textureCoords ) {
+     // pow/colour default rather than being left undefined. This matters in the
+     // edge_only (glow) pass, which computes
+     //     ea = pow( |0.25 - ma^2| * 4, in_Pow )  ...  g = min( 1, ea + eb )
+     //     edgeOnlyRGB = g * in_Color
+     // in_Pow controls how tightly the highlight hugs the edge. Passing
+     // undefined wrote a non-value into the float attribute, and with an
+     // exponent of zero pow(x,0) is 1 everywhere -- so g = 1 across the WHOLE
+     // face and the full edge colour got added over every textured surface,
+     // not just its border. Against the dark grid that reads as a cyan wash;
+     // in a lit area, pale blue. The texture underneath was correct all along,
+     // which is why it looked like a channel being amplified.
+     //
+     // Leaving c/fc undefined was the same class of bug: addPoint guards those
+     // with `if(c)`, so the slots kept whatever the previous vertex left there.
+     //
+     // 200 and white match addSimpleQuadTex, which is why inventory cubes --
+     // built by makeVoxCube through that function -- always looked right.
+     buffer.AddQuadTexture = function( norm, P1,P2,P3,P4,textureCoords, pow ) {
          const min = 0;
          const max = 1;
-         this.addPoint( P1, textureCoords.uv_array, 0, undefined, undefined, norm, undefined, 255, false, false, [min,min] );
-         this.addPoint( P2, textureCoords.uv_array, 2, undefined, undefined, norm, undefined, 255, false, false, [max,min] );
-         this.addPoint( P3, textureCoords.uv_array, 4, undefined, undefined, norm, undefined, 255, false, false, [min,max] );
-         this.addPoint( P2, textureCoords.uv_array, 2, undefined, undefined, norm, undefined, 255, false, false, [max,min] );
-         this.addPoint( P4, textureCoords.uv_array, 6, undefined, undefined, norm, undefined, 255, false, false, [max,max] );
-         this.addPoint( P3, textureCoords.uv_array, 4, undefined, undefined, norm, undefined, 255, false, false, [min,max] );
+         if( pow === undefined ) pow = 200;
+         this.addPoint( P1, textureCoords.uv_array, 0, white, white, norm, pow, 255, false, false, [min,min] );
+         this.addPoint( P2, textureCoords.uv_array, 2, white, white, norm, pow, 255, false, false, [max,min] );
+         this.addPoint( P3, textureCoords.uv_array, 4, white, white, norm, pow, 255, false, false, [min,max] );
+         this.addPoint( P2, textureCoords.uv_array, 2, white, white, norm, pow, 255, false, false, [max,min] );
+         this.addPoint( P4, textureCoords.uv_array, 6, white, white, norm, pow, 255, false, false, [max,max] );
+         this.addPoint( P3, textureCoords.uv_array, 4, white, white, norm, pow, 255, false, false, [min,max] );
      }
      buffer.addSimpleQuad = function( quad, color, faceColor, norm, pow ) {
          var min = 0;
@@ -376,6 +395,28 @@ export function GridGeometryBuffer( options = {} ) {
          this.addPoint( quad[2], uvs, 4, white, white, norm, pow, 255, false, false, [min,max] );
      }
 
+     // Outward face normals for the unit cube below, named by the axis they
+     // actually point along.
+     //
+     // Not THREE.Vector3Forward / Left / etc: those name the direction you would
+     // travel, which is the opposite of a face's outward normal, and
+     // Vector3Left/Right are additionally inverted from three's sense. Passing
+     // them here gave the +Z face a -Z normal and the +X face a -X normal, while
+     // Up/Down happened to come out right -- so the top and bottom of every
+     // inventory cube lit correctly and all four sides lit inverted. The world
+     // mesher had the identical bug; see the normals table in mesher.basic.js.
+     const FACE_PX = Object.freeze( new THREE.Vector3(  1,  0,  0 ) );
+     const FACE_NX = Object.freeze( new THREE.Vector3( -1,  0,  0 ) );
+     const FACE_PY = Object.freeze( new THREE.Vector3(  0,  1,  0 ) );
+     const FACE_NY = Object.freeze( new THREE.Vector3(  0, -1,  0 ) );
+     const FACE_PZ = Object.freeze( new THREE.Vector3(  0,  0,  1 ) );
+     const FACE_NZ = Object.freeze( new THREE.Vector3(  0,  0, -1 ) );
+
+     // v1..v8 sit at +/-1 on each axis, so each quad below is identified by the
+     // coordinate its four corners share:
+     //   v1,v2,v3,v4  z=+1   v6,v5,v8,v7  z=-1
+     //   v5,v6,v1,v2  y=+1   v3,v4,v7,v8  y=-1
+     //   v5,v1,v7,v3  x=+1   v2,v6,v4,v8  x=-1
      buffer.makeVoxCube = function( size, voxelType ) {
         var v1 = new THREE.Vector3(1,1,1);
         var v2 = new THREE.Vector3(-1,1,1);
@@ -393,33 +434,33 @@ export function GridGeometryBuffer( options = {} ) {
             var uvs = voxelType.textureCoords.uv_array;
             buffer.addSimpleQuadTex( quad=[v1.clone().multiplyScalar(size),v2.clone().multiplyScalar(size),v3.clone().multiplyScalar(size),v4.clone().multiplyScalar(size)]
                 , uvs
-                , THREE.Vector3Forward
+                , FACE_PZ
                 , 200 )
                 quad[0].delete(); quad[1].delete(); quad[2].delete(); quad[3].delete();
 
             buffer.addSimpleQuadTex( quad = [v6.clone().multiplyScalar(size),v5.clone().multiplyScalar(size),v8.clone().multiplyScalar(size),v7.clone().multiplyScalar(size)]
                 , voxelType.textureCoords.uvs
-                , THREE.Vector3Backward
+                , FACE_NZ
                 , 200 )
                 quad[0].delete(); quad[1].delete(); quad[2].delete(); quad[3].delete();
             buffer.addSimpleQuadTex( quad = [v5.clone().multiplyScalar(size),v6.clone().multiplyScalar(size),v1.clone().multiplyScalar(size),v2.clone().multiplyScalar(size)]
                     , voxelType.textureCoords.uvs
-                    , THREE.Vector3Up
+                    , FACE_PY
                     , 200 )
                     quad[0].delete(); quad[1].delete(); quad[2].delete(); quad[3].delete();
             buffer.addSimpleQuadTex( quad = [v3.clone().multiplyScalar(size),v4.clone().multiplyScalar(size),v7.clone().multiplyScalar(size),v8.clone().multiplyScalar(size)]
                     , voxelType.textureCoords.uvs
-                    , THREE.Vector3Down
+                    , FACE_NY
                     , 200 )
                     quad[0].delete(); quad[1].delete(); quad[2].delete(); quad[3].delete();
             buffer.addSimpleQuadTex( quad = [v5.clone().multiplyScalar(size),v1.clone().multiplyScalar(size),v7.clone().multiplyScalar(size),v3.clone().multiplyScalar(size)]
                     , voxelType.textureCoords.uvs
-                    , THREE.Vector3Right
+                    , FACE_PX
                     , 200 )
                     quad[0].delete(); quad[1].delete(); quad[2].delete(); quad[3].delete();
             buffer.addSimpleQuadTex( quad = [v2.clone().multiplyScalar(size),v6.clone().multiplyScalar(size),v4.clone().multiplyScalar(size),v8.clone().multiplyScalar(size)]
                     , voxelType.textureCoords.uvs
-                    , THREE.Vector3Left
+                    , FACE_NX
                     , 200 )
                     quad[0].delete(); quad[1].delete(); quad[2].delete(); quad[3].delete();
 
@@ -427,37 +468,37 @@ export function GridGeometryBuffer( options = {} ) {
         buffer.addSimpleQuad( quad=[v1.clone().multiplyScalar(size),v2.clone().multiplyScalar(size),v3.clone().multiplyScalar(size),v4.clone().multiplyScalar(size)]
             , voxelType && voxelType.properties.EdgeColor || new THREE.Vector4( 0.2, 0.0, 1, 1.0 )
             , voxelType && voxelType.properties.FaceColor || new THREE.Vector4( 0, 0, 0, 0.5 )
-            , THREE.Vector3Forward
+            , FACE_PZ
             , 200 )
             quad[0].delete(); quad[1].delete(); quad[2].delete(); quad[3].delete();
         buffer.addSimpleQuad( quad = [v6.clone().multiplyScalar(size),v5.clone().multiplyScalar(size),v8.clone().multiplyScalar(size),v7.clone().multiplyScalar(size)]
             , voxelType && voxelType.properties.EdgeColor || new THREE.Vector4( 0.2, 1, 0, 1.0 )
             , voxelType && voxelType.properties.FaceColor || new THREE.Vector4( 0, 0, 0, 0.5 )
-            , THREE.Vector3Backward
+            , FACE_NZ
             , 200 )
             quad[0].delete(); quad[1].delete(); quad[2].delete(); quad[3].delete();
         buffer.addSimpleQuad( quad = [v5.clone().multiplyScalar(size),v6.clone().multiplyScalar(size),v1.clone().multiplyScalar(size),v2.clone().multiplyScalar(size)]
                 , voxelType && voxelType.properties.EdgeColor || new THREE.Vector4( 1, 0.0, 0, 1.0 )
                 , voxelType && voxelType.properties.FaceColor || new THREE.Vector4( 0, 0, 0, 0.5 )
-                , THREE.Vector3Up
+                , FACE_PY
                 , 200 )
                 quad[0].delete(); quad[1].delete(); quad[2].delete(); quad[3].delete();
         buffer.addSimpleQuad( quad = [v3.clone().multiplyScalar(size),v4.clone().multiplyScalar(size),v7.clone().multiplyScalar(size),v8.clone().multiplyScalar(size)]
                 , voxelType && voxelType.properties.EdgeColor || new THREE.Vector4( 0, 1, 1, 1.0 )
                 , voxelType && voxelType.properties.FaceColor || new THREE.Vector4( 0, 0, 0, 0.5 )
-                , THREE.Vector3Down
+                , FACE_NY
                 , 200 )
                 quad[0].delete(); quad[1].delete(); quad[2].delete(); quad[3].delete();
         buffer.addSimpleQuad( quad = [v5.clone().multiplyScalar(size),v1.clone().multiplyScalar(size),v7.clone().multiplyScalar(size),v3.clone().multiplyScalar(size)]
                 , voxelType && voxelType.properties.EdgeColor || new THREE.Vector4( 1, 0.0, 1, 1.0 )
                 , voxelType && voxelType.properties.FaceColor || new THREE.Vector4( 0, 0, 0, 0.5 )
-                , THREE.Vector3Right
+                , FACE_PX
                 , 200 )
                 quad[0].delete(); quad[1].delete(); quad[2].delete(); quad[3].delete();
         buffer.addSimpleQuad( quad = [v2.clone().multiplyScalar(size),v6.clone().multiplyScalar(size),v4.clone().multiplyScalar(size),v8.clone().multiplyScalar(size)]
                 , voxelType && voxelType.properties.EdgeColor || new THREE.Vector4( 1, 1, 0, 1.0 )
                 , voxelType && voxelType.properties.FaceColor || new THREE.Vector4( 0, 0, 0, 0.5 )
-                , THREE.Vector3Left
+                , FACE_NX
                 , 200 )
                 quad[0].delete(); quad[1].delete(); quad[2].delete(); quad[3].delete();
         }

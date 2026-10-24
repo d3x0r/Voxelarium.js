@@ -51,7 +51,7 @@ const server = openServer(  serverOpts = { //npmPath:"../"
 		commonPath : "common/",
 		port: myPort
 		 }, accept, connect );
-
+server.logRequests = false;
 enableLogin( server, app, (msg)=>{
 	console.log( "expect callback..." );
 	const id = sack.Id();

@@ -3,9 +3,26 @@ import {l} from "./db.local.mjs"
 import {Inventory} from "./Inventory.mjs"
 import {code} from "./db.mjs"
 import {JSOX} from "jsox"
+import * as worldgen from "./worldgen.mjs"
+import * as sectorStore from "./sectorStore.mjs"
 
 const nearThreshold = 250;
 const nearThreshold2 = nearThreshold*nearThreshold;
+
+// Artificial latency, for testing interpolation and prediction against
+// something other than a loopback connection.
+//
+//   VOX_LATENCY_MS=120   delay every server -> client message by 120ms
+//   VOX_JITTER_MS=40     plus up to 40ms of random variation
+//
+// Applied to ALL outbound traffic, not just position updates, because a real
+// link delays everything -- a test where sector loads are instant but moves
+// are slow would hide ordering bugs rather than expose them.
+const LATENCY_MS = Number( process.env.VOX_LATENCY_MS ) || 0;
+const JITTER_MS = Number( process.env.VOX_JITTER_MS ) || 0;
+
+if( LATENCY_MS || JITTER_MS )
+	console.log( "artificial latency:", LATENCY_MS + "ms +/-" + JITTER_MS + "ms" );
 
 l.storageSetup.then( ()=>{
 	l.storage.addEncoders( [ { tag:"pwn", p:Pawn, f:pawnEncode } ] );
@@ -54,8 +71,41 @@ export class Pawn {
 		console.log( "maybe we should stop tracking this client?" );
 	}
 	send(msg) {
-		const msg_ = JSOX.stringify( msg );
-		this.ws.send( msg_ );
+		// Never throw on a dead socket.
+		//
+		// Every world/sector handler is async, so a client can disconnect
+		// between asking and being answered -- during a reconnect, a reload, or
+		// just closing the window. That is ordinary. It used to throw out of
+		// handleStoreSector, and because the catch block then tried to send an
+		// error reply down the same dead socket, it threw a SECOND time with
+		// nothing left to catch it and killed the whole server. One client
+		// closing its window took everyone's server with it.
+		if( !this.ws ) return false;
+
+		if( LATENCY_MS || JITTER_MS ) {
+			// Order-preserving: each message is released no earlier than the
+			// previous one. Independent timers with random jitter would let
+			// messages overtake each other, which is a different and much
+			// nastier test than latency alone.
+			const wire = JSOX.stringify( msg );
+			const delay = LATENCY_MS + ( JITTER_MS ? Math.random() * JITTER_MS : 0 );
+			const releaseAt = Math.max( Date.now() + delay, this.nextRelease || 0 );
+			this.nextRelease = releaseAt;
+			setTimeout( () => {
+				try { this.ws?.send( wire ); }
+				catch( err ) { /* client went away while this was in flight */ }
+			}, Math.max( 0, releaseAt - Date.now() ) );
+			return true;
+		}
+
+		try {
+			this.ws.send( JSOX.stringify( msg ) );
+			return true;
+		} catch( err ) {
+			console.log( "pawn", this.id, "- dropping", msg?.op,
+				"reply, client gone:", err.message );
+			return false;
+		}
 	}
         setName(name ) {
         	this.name = name;
@@ -66,7 +116,8 @@ export class Pawn {
         	return l.storage.put( this, {id:this.id} )
         }
 
-	handleMessage( msg ) {	
+	handleMessage( msg ) {
+		if( msg.op !== "init" ) console.log( "pawn msg:", msg.op );
 		if( msg.op === "init" ) {
 			const expect = l.expectations.get( msg.sid );
 			if( !expect ) {
@@ -96,16 +147,175 @@ export class Pawn {
 		} else if( msg.op === "setName" ) {
 			this.setName( msg.name );
 		} else if( msg.op === "loadWorld" ) {
+			this.handleLoadWorld( msg );
 		} else if( msg.op === "load" ) {
-			console.log( "This is supposed to load a sector:", msg.pos, msg.uid );
+			this.handleLoadSector( msg );
 		} else if( msg.op === "store" ) {
-			console.log( "A change to a world sector happened...");
+			this.handleStoreSector( msg );
 		} else if( msg.op === "move" ) {
-			console.log( "A pawn moved, maybe tell others?" );
+			this.handleMove( msg );
 		} else {
 			console.log( "Unhandled pawn message:", msg);
 		}
 	}
+	// Everyone else currently in the same world as this pawn.
+	*peers() {
+		for( const other of l.pawns.values() ) {
+			if( other === this ) continue;
+			if( !other.world_id || other.world_id !== this.world_id ) continue;
+			yield other;
+		}
+	}
+
+	// What other clients need to draw this pawn.
+	presence() {
+		return { id:this.id, name:this.name,
+			pos:{ x:this.x, y:this.y, z:this.z },
+			rot:{ x:this.X, y:this.Y, z:this.Z } };
+	}
+
+	handleMove( msg ) {
+		if( msg.pos ) { this.x = msg.pos.x; this.y = msg.pos.y; this.z = msg.pos.z; }
+		if( msg.rot ) { this.X = msg.rot.x; this.Y = msg.rot.y; this.Z = msg.rot.z; }
+		// Position is broadcast but NOT stored on every move -- it changes many
+		// times a second and the pawn is written to object storage on world
+		// assignment and name change only. It is persisted when the client
+		// disconnects, which is the only moment the last position matters.
+		const me = this.presence();
+		for( const other of this.peers() ) other.send( { op:"player", ...me } );
+	}
+
+	// Tell this pawn about everyone already here, and everyone here about it.
+	// Called once the world is known, since "same world" is the filter.
+	announce() {
+		const me = this.presence();
+		for( const other of this.peers() ) {
+			this.send( { op:"player", ...other.presence() } );
+			other.send( { op:"player", ...me } );
+		}
+	}
+
+	// A pawn keeps the world it was last in. The client asks for one by id, or
+	// with no id at all on a first run -- in which case we hand back whichever
+	// world the pawn already had, and only make a new one if it truly has none.
+	// Minting a world per connect is what made every launch a fresh universe.
+	async handleLoadWorld( msg ) {
+		try {
+			let id = msg.id || this.world_id;
+
+			if( id ) {
+				// Confirm the generator service still knows it before handing
+				// the client an id that will fail on every sector request.
+				const known = await worldgen.getWorld( id ).catch( () => null );
+				if( !known ) {
+					console.warn( "pawn", this.id, "referenced unknown world", id,
+						"- creating a replacement" );
+					id = null;
+				}
+			}
+
+			let world;
+			if( id ) world = await worldgen.getWorld( id );
+			else {
+				world = await worldgen.createWorld( { type: "asteroids" } );
+				console.log( "pawn", this.id, "assigned new world", world.id );
+			}
+
+			if( this.world_id !== world.id ) {
+				this.world_id = world.id;
+				this.store();          // so a restart rejoins this same world
+			}
+
+			this.send( { op:"world", world } );
+			// Only now is "who else is in my world" answerable.
+			this.announce();
+		} catch( err ) {
+			console.warn( "loadWorld failed for pawn", this.id, "-", err.message );
+			this.send( { op:"world", error:err.message } );
+		}
+	}
+
+	// Stored sectors win over generated ones: storage holds only what a player
+	// changed, so a hit means "someone edited this" and a miss means "nobody
+	// has, so the generator's answer is still correct".
+	async handleLoadSector( msg ) {
+		const wid = msg.wid || this.world_id;
+		const pos = msg.pos || {};
+		const { x = 0, y = 0, z = 0 } = pos;
+
+		if( !wid ) {
+			this.send( { op:"sector", pos, error:"no world" } );
+			return;
+		}
+
+		try {
+			const stored = await sectorStore.load( wid, msg.cid, x, y, z );
+			if( stored ) {
+				this.send( { op:"sector", wid, pos, cid:msg.cid,
+					data:stored.data, modified:true } );
+				return;
+			}
+
+			// A miss only means "ask the generator" for a GENERATED cluster --
+			// the world. For a built thing (a ship, an asteroid being
+			// assembled) unbuilt space is empty, and generating into it would
+			// put world rock inside the hull.
+			if( !msg.generated ) {
+				this.send( { op:"sector", wid, pos, cid:msg.cid,
+					empty:true, modified:false } );
+				return;
+			}
+
+			// Sector dimensions are per-cluster, so the client's size travels
+			// with the request rather than being assumed to be 32.
+			const gen = await worldgen.generateSector( wid, x, y, z, msg.size );
+			this.send( { op:"sector", wid, pos, cid:msg.cid,
+				data:gen.data, empty:gen.empty, modified:false } );
+		} catch( err ) {
+			// An unreachable generator must not leave the client waiting on a
+			// sector that will never arrive -- it stalls the load chain exactly
+			// like the old stub did. Answer with a failure it can react to.
+			console.warn( "load sector", x, y, z, "failed -", err.message );
+			this.send( { op:"sector", wid, pos, cid:msg.cid, error:err.message } );
+		}
+	}
+
+	async handleStoreSector( msg ) {
+		const wid = msg.wid || this.world_id;
+		const pos = msg.pos || {};
+		const { x = 0, y = 0, z = 0 } = pos;
+
+		if( !wid || !msg.data ) {
+			console.warn( "store sector ignored: missing",
+				!wid ? "world id" : "data" );
+			return;
+		}
+
+		try {
+			await sectorStore.store( wid, msg.cid, x, y, z, msg.data, msg.generatorVersion );
+			this.send( { op:"stored", wid, pos, cid:msg.cid } );
+
+			// Push the new contents to everyone else in this world so they see
+			// the change without reloading. Only after the write succeeds --
+			// broadcasting an edit we failed to persist would show other
+			// clients something that does not survive a restart.
+			//
+			// `push: true` marks it as unsolicited: the receiver has no pending
+			// request to match it against.
+			let sent = 0;
+			for( const other of l.pawns.values() ) {
+				if( other === this ) continue;
+				if( other.world_id !== wid ) continue;
+				if( other.send( { op:"sector", wid, pos, cid:msg.cid,
+					data:msg.data, modified:true, push:true } ) ) sent++;
+			}
+			if( sent ) console.log( "pushed sector", x, y, z, "to", sent, "other client(s)" );
+		} catch( err ) {
+			console.warn( "store sector", x, y, z, "failed -", err.message );
+			this.send( { op:"stored", wid, pos, cid:msg.cid, error:err.message } );
+		}
+	}
+
 	encode(s){
         	const z = `{id:${s.stringify(this.id)},name:${s.stringify(this.name)}
 				,world:${s.stringify(this.world_id)}
@@ -125,29 +335,44 @@ function pawnEncode(stringifer){
 }
 
 
+// JSOX revival calls this once per field with ( fieldName, value ) and `this`
+// set to the object being rebuilt. The RETURN VALUE becomes that field's value,
+// so returning `this` from a field case assigned the pawn to its own field --
+// after a cross-process load, pawn.id and pawn.name were both the Pawn object,
+// circular. The server then sent that as the client's id, the client stored it,
+// and the next connect looked up a pawn by garbage: a brand new identity every
+// run. It never showed in-process because storage.get returns the cached
+// instance without decoding.
+//
+// Field cases assign what they need and return undefined; only the final
+// `c === undefined` case returns `this`, which is what yields the object.
 function pawnDecode( c, b) {
 	switch( true ) {
 	case c === "name":
         	this.name = b;
-        	return this;
+        	return;
 	case c === "pos":
         	this.x = b.x;
         	this.y = b.y;
         	this.z = b.z;
-        	return this;
+        	return;
 	case c === "rot":
-        	this.x = b.x;
-        	this.y = b.y;
-        	this.z = b.z;
-        	return this;
+		// Was writing x/y/z -- the POSITION fields -- so restoring a pawn
+		// overwrote where it stood with how it was facing. The encoder writes
+		// rot from X/Y/Z, so the decoder has to read back into X/Y/Z.
+        	this.X = b.x;
+        	this.Y = b.y;
+        	this.Z = b.z;
+        	return;
 	case c === "world":
-        	console.log( "WOrld not recovered..." );
-        	//this.world_id = b;
-        	return this;
+		// Restoring this is the difference between rejoining your world and
+		// being handed a new one. The encoder has always written it; only the
+		// decoder declined to read it back.
+        	this.world_id = b;
+        	return;
 	case c === "id":
-        	console.log( "THIS should have a vlaid ID:", b );
         	this.id = b;
-        	return this;
+        	return;
         case c === undefined:
         	// final chance - get to replace the whole object.
         	return this;

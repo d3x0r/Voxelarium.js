@@ -6,6 +6,9 @@ export const l = {
 	waiters : [],
 	dbs : [],
 	expectations : new Map(),
+	// Connected pawns by id. Lives here rather than in db.mjs so pawn.mjs can
+	// reach it to broadcast sector changes to everyone else in the same world.
+	pawns : new Map(),
 	config : {
        	userIndex : null, // reference of the index root
     },

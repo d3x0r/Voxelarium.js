@@ -1,5 +1,9 @@
 "use strict";
 import THREE from "../three.loader.js"
+// Side-effect import: personalFill publishes the direction constants onto THREE
+// that the geometrybuffer helpers read at call time. The normals table below
+// deliberately does not use them -- see the note there.
+import "../three.js/personalFill.js"
 import  "./constants.js"
 
 
@@ -1793,13 +1797,42 @@ Voxelarium.BasicMesher = function(  ) {
     return mesher;
 }
 
-const normals = [ THREE.Vector3Zero
-        , THREE.Vector3Left
-        , THREE.Vector3Right
-        , THREE.Vector3Ahead
-        , THREE.Vector3Behind
-        , THREE.Vector3Above
-        , THREE.Vector3Below ];
+// Outward face normals, indexed by Voxelarium.RelativeVoxelOrds:
+// INCENTER 0, LEFT 1, RIGHT 2, AHEAD/INFRONT 3, BEHIND 4, ABOVE 5, BELOW 6.
+//
+// Written as literal vectors, NOT as consts.Vector3Left and friends, because
+// two separate sign conventions collide here and naming them invites the exact
+// bug this replaces:
+//
+//   1. RelativeVoxelOrds names the direction you would STEP to reach the
+//      neighbouring voxel, which is the opposite of the face's outward normal.
+//   2. consts.Vector3Left is (1,0,0) and Vector3Right is (-1,0,0) -- inverted
+//      from three's usual sense to begin with.
+//
+// Those two cancel on the vertical axis and compound on the other four, so
+// ABOVE/BELOW came out right while all four sides came out inverted -- "the top
+// works but the sides don't".
+//
+// Each entry below is derived from the quad the mesher actually emits, with
+// corners P0..P3 at y and P4..P7 at y+voxelSize (so Y is up, not Z):
+//
+//   LEFT   P3,P7,P0,P4  all at x                -> -X
+//   RIGHT  P1,P5,P2,P6  all at x + voxelSize    -> +X
+//   AHEAD  P2,P6,P3,P7  all at z + voxelSize    -> +Z
+//   BEHIND P0,P4,P1,P5  all at z                -> -Z
+//   ABOVE  P4,P7,P5,P6  all at y + voxelSize    -> +Y
+//   BELOW  P3,P0,P2,P1  all at y                -> -Y
+//
+// If the quad corner lists in this file ever change, re-derive from them rather
+// than trusting these.
+const normals = [ new THREE.Vector3(  0,  0,  0 )   // INCENTER
+        , new THREE.Vector3( -1,  0,  0 )           // LEFT   face at x
+        , new THREE.Vector3(  1,  0,  0 )           // RIGHT  face at x+size
+        , new THREE.Vector3(  0,  0,  1 )           // AHEAD  face at z+size
+        , new THREE.Vector3(  0,  0, -1 )           // BEHIND face at z
+        , new THREE.Vector3(  0,  1,  0 )           // ABOVE  face at y+size
+        , new THREE.Vector3(  0, -1,  0 ) ];        // BELOW  face at y
+normals.forEach( Object.freeze );
 
 
 Voxelarium.OrderedFaces = [

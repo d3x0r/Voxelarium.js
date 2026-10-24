@@ -15,9 +15,14 @@ Voxelarium.TextureAtlas = {
     x_ofs : 0,
     y_ofs : 0,
     init : function( count, size ) {
+        // init() replaces canvas+texture wholesale, so a second call silently
+        // discards everything add() has blitted so far.
+        if( this.canvas )
+            console.warn( "[atlas] init() called AGAIN - discarding", this.x_ofs, this.y_ofs, "already-added tiles" );
+        console.log( "[atlas] init( count=" + count + ", size=" + size + " )" );
         this.texture_count = count;
         this.texture_size = size;
-			this.canvas = sack.Image( 2048, 2048 );
+        this.canvas = sack.Image( 2048, 2048 );
         //this.canvas = document.createElement('canvas');
         //this.canvas.width = 2048;
         //this.canvas.height = 2048;
@@ -25,8 +30,8 @@ Voxelarium.TextureAtlas = {
         //this.context.fillStyle="clear";
         //this.context.fillRect(0,0,2048,2048);
         //this.context.clearRect(20,20,100,50);
-			const pixels = this.canvas.imageSurface();
-		  this.texture = new THREE.DataTexture(
+        const pixels = this.canvas.imageSurface();
+        this.texture = new THREE.DataTexture(
             pixels,
             this.canvas.width,
             this.canvas.height,
@@ -34,8 +39,30 @@ Voxelarium.TextureAtlas = {
             THREE.UnsignedByteType
         );
         this.texture.magFilter = THREE.NearestFilter;
-		  this.texture.minFilter = THREE.NearestFilter;
+        this.texture.minFilter = THREE.NearestFilter;
         this.texture.needsUpdate = true;
+
+        // No mipmaps. This is a sparse atlas: 32x32 tile slots in a 2048x2048
+        // surface, with only ~250 voxel types, so most of it is untouched
+        // memory -- black, alpha 0. Mip generation averages across tile
+        // boundaries and into all that emptiness, so distant faces get darker,
+        // desaturated and partly transparent, and whatever is behind them
+        // bleeds through. Close-up geometry samples near mip 0 and looks fine,
+        // which is why the inventory looked correct while the world did not.
+        //
+        // Proper mipmaps here need per-tile padding (or an array texture, one
+        // layer per tile) so no level can sample a neighbour. Until then,
+        // nearest sampling also suits the pixel-art source better.
+        this.texture.magFilter      = THREE.NearestFilter;
+        this.texture.minFilter      = THREE.NearestFilter;
+        this.texture.generateMipmaps = false;
+
+        // imageSurface() is height * pwidth * 4, where pwidth is the ALLOCATED
+        // row width. DataTexture has no stride concept and assumes width*4, so
+        // a mismatch skews every row without erroring.
+        const expect = this.canvas.width * this.canvas.height * 4;
+        console.log( "[atlas] surface", pixels.length, "bytes, expected", expect,
+            pixels.length === expect ? "(stride ok)" : "(STRIDE MISMATCH - rows will skew)" );
         //this.texture = new THREE.Texture(this.canvas)
         //this.texture.magFilter = THREE.NearestFilter;
         //this.texture.minFilter = THREE.NearestFilter;
@@ -44,6 +71,20 @@ Voxelarium.TextureAtlas = {
     },
     add : function( image )
    {
+       // The usual failure is add() landing before init(), in which case this
+       // throws on canvas.drawImage and voxels.js swallows it -- the voxel then
+       // has no textureCoords, so its faces are emitted with use_texture=false
+       // and the shader falls through to the modulous edge highlight.
+       if( !this.canvas ) {
+           console.error( "[atlas] add() BEFORE init() - no canvas yet; this tile is lost" );
+       } else if( !image || !image.width ) {
+           console.error( "[atlas] add() got no usable image:", image );
+       } else if( this.addLogged === undefined || this.addLogged < 3 ) {
+           this.addLogged = ( this.addLogged || 0 ) + 1;
+           console.log( "[atlas] add #" + this.addLogged, image.width + "x" + image.height,
+               "-> slot", this.x_ofs + "," + this.y_ofs );
+       }
+
        var coords = {
            uvs : new Array(8),
            uv_array : null,
@@ -97,6 +138,10 @@ Voxelarium.TextureAtlas = {
            this.x_ofs = 0;
            this.y_ofs++;
        }
+//		const png = this.canvas.png;
+  //      	sack.Volume().write( "frame"+(zz++)+".png", png );
        return coords;
    }
 }
+
+var zz = 1;

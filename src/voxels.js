@@ -204,8 +204,10 @@ async function loadAVoxel( n ) {
 			xhrObj.onload = () => {
 				if (!xhrObj.status || xhrObj.status === 200) {
 					//console.log( "load ", n)
-					Voxelarium.Voxels.types[n] = (eval(xhrObj.responseText));
-					var t = Voxelarium.Voxels.types[n];
+					// types[index], not types[n] -- see the note in the native
+					// path below; the browser path has the identical bug.
+					Voxelarium.Voxels.types[index] = (eval(xhrObj.responseText));
+					var t = Voxelarium.Voxels.types[index];
 
 					t.codeData = xhrObj.responseText;
 					xhrObj = new XMLHttpRequest();
@@ -276,8 +278,41 @@ async function loadAVoxel( n ) {
 				onReply(reply) {
 					//console.log("got frament so...", reply);
 
-					Voxelarium.Voxels.types[n] = (eval(reply.content));
-					var t = Voxelarium.Voxels.types[n];
+					// types[index], NOT types[n]. `index` is the number in the
+					// filename we just fetched; `n` is the recursion counter,
+					// and with up to 10 requests in flight the two diverge
+					// immediately. Storing at [n] put voxels in the wrong slots
+					// where they overwrote each other -- ~500 voxels collapsed
+					// into 35 array entries, and most types were simply absent.
+					//
+					// That is not just cosmetic: a type missing from this array
+					// cannot be found by object identity when a sector is
+					// encoded, so placing it and saving wrote Void instead and
+					// the block vanished on reload. Index == voxel id is also
+					// what the sector codec stores, so these must line up.
+					Voxelarium.Voxels.types[index] = (eval(reply.content));
+					var t = Voxelarium.Voxels.types[index];
+
+					// eval returns undefined whenever the body is a statement
+					// rather than an expression -- and also when the fetch came
+					// back as a 404 body, an error page, or empty. Letting that
+					// through throws on the next line and kills the whole load
+					// chain, so one missing voxel costs you every voxel after
+					// it. Report which one and keep going.
+					if( !t ) {
+						console.error( "[voxels] voxel_" + index + ".js produced no type"
+							+ " (eval returned undefined); skipping. First bytes:",
+							JSON.stringify( String( reply?.content ?? "" ).slice( 0, 80 ) ) );
+						loading--;
+						loaded++;
+						if (loading < 10 && (loading + loaded < loadList.length))
+							loadAVoxel(n + 1);
+						else if (loading === 0) {
+							if (cb) cb();
+							cb = null;
+						}
+						return;
+					}
 
 					t.codeData = reply.content;
 
@@ -291,6 +326,16 @@ async function loadAVoxel( n ) {
 							loaded++;
 							const img = sack.Image(reply.bytes)
 							//console.log("got a png, now what?", loading, loaded, n, img.width, img.height);
+							// Keep the decoded image on the type, not just its atlas
+							// coords. The browser path does this implicitly because it
+							// builds t.image as an <img> and hands THAT to the atlas;
+							// here the decode produces a local, so without this the
+							// type has coords but no .image -- and every consumer gates
+							// the textured path on `voxelType.image` being truthy
+							// (geometrybuffer.makeVoxCube, the basic mesher), so the
+							// cubes silently fall through to the untextured branch and
+							// render as edge-highlight outlines.
+							t.image = img;
 							try {
 								t.textureCoords = Voxelarium.TextureAtlas.add(img)
 								t.on("load", t);
@@ -301,7 +346,13 @@ async function loadAVoxel( n ) {
 									cb = null;
 								}
 							}catch(err) {
-								console.log( "error loading png?", err );
+								// This catch is why a broken atlas looks like "no textures"
+								// instead of an error: the voxel keeps going without
+								// textureCoords, so its faces get use_texture=false and
+								// render as the modulous edge highlight.
+								console.error( "[voxels] atlas add FAILED for voxel_" + index
+									+ " - this voxel will render untextured:", err.message,
+									"| atlas inited:", !!Voxelarium.TextureAtlas.canvas );
 								if (loading < 10 && (loading + loaded < loadList.length))
 									loadAVoxel(n + 1);
 								else if (loading === 0) {

@@ -65,16 +65,32 @@ if( typeof Voxelarium === "undefined" ){
 //	var Voxelarium;
 }
 globalThis.Voxelarium = window.Voxelarium = Voxelarium;
+
+// "1"/"true"/"yes" enable; anything else, or unset, falls back to the default.
+// Guarded for the browser, where there is no process.
+function envFlag( name, dflt ) {
+	const v = globalThis.process?.env?.[ name ];
+	if( v === undefined ) return dflt;
+	return v === "1" || v === "true" || v === "yes";
+}
 Object.assign( Voxelarium, { VERSION : "0.0.1",
 	  Settings : {
-	     VR : false,
-	     AltSpace : false,
-	      use_basic_material : false,
-	      use_vive : false,
+	     VR : envFlag( "VOX_VR", false ),
+	     AltSpace : envFlag( "VOX_ALTSPACE", false ),
+	      use_basic_material : envFlag( "VOX_BASIC_MATERIAL", false ),
+	      use_vive : envFlag( "VOX_VIVE", false ),
 	  }
 	}
 );
 
+// The updateVoxelariumSettings() hook below cannot fire under ESM: the HTML
+// pages defined that function as a peer <script> before these loaded, but an
+// imported module is fully evaluated *before* the importing module's body
+// runs, so Voxelarium-Editor.js assigns it to globalThis strictly after this
+// point. It is kept for the browser pages, where the ordering still works.
+//
+// Environment variables are the mechanism that works in both: see go-vr.bat.
+// `process` is guarded because this file is shared with the browser.
 if( typeof updateVoxelariumSettings === 'function' ){
   updateVoxelariumSettings();
 }
