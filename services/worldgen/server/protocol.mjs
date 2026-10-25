@@ -28,6 +28,12 @@ import * as worlds from "./worlds.mjs";
 
 const DEFAULT_SECTOR_SIZE = 32;
 
+// Cap on one generateSectors call. Generation is fast, but the reply is built
+// entirely in memory before being sent -- a few hundred mostly-void sectors is
+// nothing, an unbounded request is a way to make the service allocate until it
+// falls over. The caller walks its sphere in chunks of this size.
+const MAX_BATCH = 256;
+
 function resolveWorld( ref ) {
 	if( !ref ) throw new Error( "generateSector needs a world" );
 	if( typeof ref === "string" ) {
@@ -110,6 +116,44 @@ class Protocol extends Protocol_ {
 				console.warn( "worldgen: generateSector failed -", err.message );
 				ws.send( { op: "error", of: "generateSector", tag: msg.tag,
 					x: msg.x, y: msg.y, z: msg.z, message: err.message } );
+			}
+		} );
+
+		// Batch form. Streaming asks for a shell of sectors at once, and one
+		// round trip per sector would make latency, not generation, the cost --
+		// a sector takes well under a millisecond to make.
+		//
+		// Deliberately takes an explicit LIST rather than a centre and radius:
+		// the caller has already filtered out sectors it has stored or has
+		// previously sent, so it cannot just ask for a sphere. Computing the
+		// sphere here too would duplicate that index and save nothing.
+		this.on( "generateSectors", ( ws, msg ) => {
+			try {
+				const world = resolveWorld( msg.world );
+				const gen = generators.get( world.type );
+				if( !gen )
+					throw new Error( "world '" + ( world.id ?? "inline" )
+						+ "' names generator '" + world.type + "', which is not registered" );
+
+				const size = msg.size || DEFAULT_SECTOR_SIZE;
+				const list = Array.isArray( msg.sectors ) ? msg.sectors : [];
+				if( list.length > MAX_BATCH )
+					throw new Error( "batch of " + list.length + " exceeds the "
+						+ MAX_BATCH + " sector limit" );
+
+				const sectors = list.map( ( p ) => {
+					const voxels = gen.generate( world, p.x | 0, p.y | 0, p.z | 0, size );
+					const data = encodeVoxels( voxels );
+					return { x: p.x | 0, y: p.y | 0, z: p.z | 0,
+						data, empty: isUniform( data ), uniform: uniformType( data ) };
+				} );
+
+				ws.send( { op: "sectors", tag: msg.tag, world: world.id ?? null,
+					size, generatorVersion: gen.version ?? 1, sectors } );
+			} catch( err ) {
+				console.warn( "worldgen: generateSectors failed -", err.message );
+				ws.send( { op: "error", tag: msg.tag, of: "generateSectors",
+					message: err.message } );
 			}
 		} );
 

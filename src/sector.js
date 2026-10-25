@@ -53,8 +53,19 @@ export class Sector {
 		const newSector = new Sector();
 		newSector.pos.set( x, y, z );
 		newSector.cluster = cluster;
-		newSector.data.data = new Array( cluster.sectorSize )
-		newSector.data.mass = new Array( cluster.sectorSize )
+		// Filled with Void, not left sparse. `new Array(n)` has n holes that
+		// read as `undefined`, and the mesher dereferences voxel.properties --
+		// so any sector that got meshed before something called fillSector()
+		// threw "Cannot read properties of undefined". That used to be
+		// unreachable because only the editor's hand-made sector was ever
+		// meshed; it became reachable as soon as sectors arrive from the
+		// network and neighbours are re-meshed around them.
+		//
+		// Void is a real type object with real properties, so this is a valid
+		// empty sector rather than an absent one. mass 0 pairs with it: void
+		// has no substance, and the isosurface work wants that distinction.
+		newSector.data.data = new Array( cluster.sectorSize ).fill( Voxelarium.Voxels.types[0] )
+		newSector.data.mass = new Array( cluster.sectorSize ).fill( 0 )
 		newSector.data.sleepState = Voxelarium.PackedBoolArray( cluster.sectorSize )
 
 		newSector.ModifTracker = Voxelarium.ModificationTracker( cluster.sectorSize );

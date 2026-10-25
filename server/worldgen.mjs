@@ -67,6 +67,7 @@ function open() {
 	// too so createWorld/getWorld can share the mechanism.
 	const reply = ( ws, msg ) => settle( msg?.tag, null, msg );
 	conn.on( "sector", reply );
+	conn.on( "sectors", reply );
 	conn.on( "world", reply );
 	conn.on( "worlds", reply );
 	conn.on( "generators", reply );
@@ -128,6 +129,12 @@ export function listWorlds() {
 // Resolves to the service's sector reply: { data, empty, uniform, size, ... }.
 export function generateSector( world, x, y, z, size ) {
 	return request( "generateSector", { world, x, y, z, size } );
+}
+
+// `sectors` is an array of {x,y,z}. Resolves to the service's reply, whose
+// `sectors` array carries a `data` payload per entry in the same order.
+export function generateSectors( world, sectors, size ) {
+	return request( "generateSectors", { world, sectors, size } );
 }
 
 export function isConnected() { return connected; }

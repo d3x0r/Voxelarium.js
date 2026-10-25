@@ -5,6 +5,17 @@ import {code} from "./db.mjs"
 import {JSOX} from "jsox"
 import * as worldgen from "./worldgen.mjs"
 import * as sectorStore from "./sectorStore.mjs"
+import { sphere } from "./sectorSphere.mjs"
+
+// Ceiling on what a client may ask for. A range of 8 horizontal is already
+// ~770 sectors; without a cap a client could ask for a number that takes the
+// server minutes to walk and megabytes to send.
+const MAX_RANGE = 8;
+
+// Sectors per generator batch. Big enough that latency stops dominating, small
+// enough that the nearest ones arrive and mesh while the rest are still being
+// made -- a single huge batch would deliver everything at once, after a pause.
+const STREAM_BATCH = 32;
 
 const nearThreshold = 250;
 const nearThreshold2 = nearThreshold*nearThreshold;
@@ -66,6 +77,19 @@ export class Pawn {
 	}
 	connect(ws){
 		this.ws = ws;
+
+		// A new connection is a new client with an empty world, so forget what
+		// was streamed to the previous one.
+		//
+		// This matters because a Pawn is not rebuilt per connection:
+		// l.storage.get(id) hands back the CACHED instance, so a reconnecting
+		// client gets the same object, still believing it has delivered every
+		// sector it sent last time. The symptom is a client that streams
+		// nothing at all and renders empty space, with the server cheerfully
+		// reporting "all 73 already sent".
+		this.sentSectors = null;
+		this.streaming = false;
+		this.needAgain = false;
 	}
 	handleClose( code, reason ) {
 		console.log( "maybe we should stop tracking this client?" );
@@ -152,6 +176,8 @@ export class Pawn {
 			this.handleLoadSector( msg );
 		} else if( msg.op === "store" ) {
 			this.handleStoreSector( msg );
+		} else if( msg.op === "need" ) {
+			this.handleNeed( msg );
 		} else if( msg.op === "move" ) {
 			this.handleMove( msg );
 		} else {
@@ -233,6 +259,98 @@ export class Pawn {
 			console.warn( "loadWorld failed for pawn", this.id, "-", err.message );
 			this.send( { op:"world", error:err.message } );
 		}
+	}
+
+	// "I am here, I can see this far" -- the streaming entry point.
+	//
+	// The client says where it is and how far it wants; the server decides what
+	// to send and in what order. The server is the right owner because it alone
+	// knows all three things that matter: the nearest-first order, which
+	// sectors this client already has, and which sectors are player-modified
+	// (storage) rather than generated.
+	async handleNeed( msg ) {
+		const wid = msg.wid || this.world_id;
+		if( !wid ) return;
+
+		const cid = msg.cid || null;
+		const size = msg.size || 32;
+		const rangeH = Math.min( MAX_RANGE, Math.max( 0, msg.rangeH | 0 ) );
+		const rangeV = Math.min( MAX_RANGE, Math.max( 0, ( msg.rangeV ?? msg.rangeH ) | 0 ) );
+
+		// Sector the client is standing in.
+		const cx = Math.floor( ( msg.pos?.x ?? 0 ) / size );
+		const cy = Math.floor( ( msg.pos?.y ?? 0 ) / size );
+		const cz = Math.floor( ( msg.pos?.z ?? 0 ) / size );
+
+		// One walk at a time per pawn. Without this, a client sending `need`
+		// twice a second while the first walk is still awaiting storage would
+		// stack overlapping walks that all resend the same sectors.
+		if( this.streaming ) { this.needAgain = true; return; }
+		this.streaming = true;
+
+		try {
+			do {
+				this.needAgain = false;
+				await this.streamSphere( wid, cid, size, cx, cy, cz, rangeH, rangeV );
+			} while( this.needAgain );
+		} catch( err ) {
+			console.warn( "stream failed for pawn", this.id, "-", err.message );
+		} finally {
+			this.streaming = false;
+		}
+	}
+
+	async streamSphere( wid, cid, size, cx, cy, cz, rangeH, rangeV ) {
+		const offsets = sphere( rangeH, rangeV );
+		const sent = this.sentSectors || ( this.sentSectors = new Set() );
+		let nStored = 0, nGenerated = 0;
+		const t0 = Date.now();
+
+		// Nearest-first, so the sector underfoot arrives before the horizon.
+		// Stored sectors are resolved individually (they are the exception);
+		// everything else accumulates into generator batches.
+		let pending = [];
+
+		const flush = async () => {
+			if( !pending.length ) return;
+			const batch = pending; pending = [];
+			const reply = await worldgen.generateSectors( wid,
+				batch.map( s => ( { x:s.x, y:s.y, z:s.z } ) ), size );
+			for( const s of reply.sectors || [] ) {
+				nGenerated++;
+				this.send( { op:"sector", wid, cid, pos:{ x:s.x, y:s.y, z:s.z },
+					data:s.data, empty:s.empty, modified:false, push:true } );
+			}
+		};
+
+		for( const o of offsets ) {
+			if( !this.ws ) return;                 // client went away mid-walk
+			const x = cx + o.x, y = cy + o.y, z = cz + o.z;
+			const k = ( cid || "-" ) + ":" + x + "," + y + "," + z;
+			if( sent.has( k ) ) continue;
+			sent.add( k );
+
+			// A player-modified sector overrides whatever the generator would
+			// make, so storage has to be consulted before batching.
+			const stored = await sectorStore.load( wid, cid, x, y, z );
+			if( stored ) {
+				nStored++;
+				this.send( { op:"sector", wid, cid, pos:{ x, y, z },
+					data:stored.data, modified:true, push:true } );
+				continue;
+			}
+
+			pending.push( { x, y, z } );
+			if( pending.length >= STREAM_BATCH ) await flush();
+		}
+		await flush();
+		if( nStored || nGenerated )
+			console.log( "streamed", nStored + nGenerated, "sectors to", this.id,
+				"(" + nStored + " stored, " + nGenerated + " generated) in",
+				( Date.now() - t0 ) + "ms" );
+		else
+			console.log( "stream: nothing new for", this.id,
+				"- all", offsets.length, "already sent" );
 	}
 
 	// Stored sectors win over generated ones: storage holds only what a player

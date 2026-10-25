@@ -54,6 +54,33 @@ function hookTypeArrivals() {
 	} );
 }
 
+// Put a freshly meshed sector into the scene graph.
+//
+// Meshing fills a geometry buffer; it does NOT create anything three can draw.
+// The only place that ever built a sector's THREE.Mesh was Voxelarium-Editor.js
+// (one line, run once for the editor's hand-made sector at 0,0,0), so every
+// sector arriving from the network produced correct geometry that was never
+// attached to anything -- a fully generated world rendering as empty space.
+//
+// Vertex positions are already in cluster space: the mesher bakes
+// Sector_Display_* from sector.pos into them, so the mesh needs no transform of
+// its own, only a parent.
+function attachSectorMesh( sector ) {
+	if( sector.THREE_solid ) return;                  // already in the scene
+	const geometry = sector.solid_geometry?.geometry;
+	const parent = sector.cluster?.THREE_solid;
+	const shader = Voxelarium.geometryShader;
+	if( !geometry || !parent || !shader ) return;
+
+	sector.THREE_solid = new THREE.Mesh( geometry, shader );
+	// The editor's sectors are set this way too (scene.traverse at startup);
+	// a sector's bounds are not maintained as voxels change, so leaving culling
+	// on would drop sectors whose stale bounds no longer match their geometry.
+	sector.THREE_solid.frustumCulled = false;
+	parent.add( sector.THREE_solid );
+	pushStats.meshed++;
+}
+
 // Rebuild a sector's mesh. Flag_Render_Dirty alone does nothing -- meshing in
 // this engine is imperative (MakeSectorRenderingData is called at startup and
 // on each edit, and nowhere else), so whoever changes voxels must also ask for
@@ -64,8 +91,22 @@ function remeshSector( sector ) {
 		const mesher = sector.cluster?.mesher;
 		if( !mesher ) return;
 		sector.Flag_Render_Dirty = true;
+
+		// Face culling has to EXIST before it can be updated.
+		// SectorUpdateFaceCulling writes straight into sector.data.FaceCulling,
+		// which is null until initCulling allocates it -- and initCulling is
+		// only called from inside MakeSectorRenderingData, i.e. after. For the
+		// editor's hand-made sector that ordering was invisible, because
+		// MakeSectorRenderingData had already run at startup. A sector arriving
+		// from the network has never been meshed, so updating culling first
+		// threw "Cannot set properties of null".
+		if( !sector.data.FaceCulling ) {
+			sector.culler = mesher.culler;
+			mesher.initCulling( sector );
+		}
 		mesher.SectorUpdateFaceCulling( sector, true );
 		mesher.MakeSectorRenderingData( sector );
+		attachSectorMesh( sector );
 
 		// Neighbours too: whether a face is drawn depends on what is adjacent,
 		// so changing this sector changes which faces its neighbours show.
@@ -73,8 +114,15 @@ function remeshSector( sector ) {
 		for( const near of sector.near_sectors ) {
 			if( !near || !near.solid_geometry ) continue;
 			near.Flag_Render_Dirty = true;
+			// Same ordering trap as above -- a neighbour may never have been
+			// meshed either.
+			if( !near.data.FaceCulling ) {
+				near.culler = mesher.culler;
+				mesher.initCulling( near );
+			}
 			mesher.SectorUpdateFaceCulling( near, true );
 			mesher.MakeSectorRenderingData( near );
+			attachSectorMesh( near );
 		}
 	} catch( err ) {
 		console.log( "remesh failed:", err.message );
@@ -136,6 +184,22 @@ const otherPlayers = new Map();      // id -> { mesh, geometry }
 // message every tick. See Db.animate().
 const lastSent = { x:0, y:0, z:0, X:0, Y:0, Z:0 };
 let everSent = false;
+
+// Set while a sector is being created to receive a pushed sector, so
+// createSector's "ask the server for my contents" hook stays quiet -- we
+// already have those contents in hand.
+let creatingFromPush = false;
+
+// Streaming: how far the client asks the server to fill around it. Re-asked
+// only when the player crosses into a new sector, so this is a message per
+// boundary rather than one per tick.
+const STREAM_RANGE_H = Number( globalThis.process?.env?.VOX_RANGE_H ) || 3;
+const STREAM_RANGE_V = Number( globalThis.process?.env?.VOX_RANGE_V ) || 2;
+const lastNeed = { x:null, y:null, z:null };
+
+// Streaming counters: separates "nothing is arriving" from "everything
+// arriving is empty" from "arriving but never meshed into the scene".
+const pushStats = { total:0, filled:0, empty:0, meshed:0 };
 
 // Scratch for building the orientation matrix, so a position update does not
 // allocate.
@@ -529,6 +593,28 @@ class Db  {
 				pos:{ x:o.x, y:o.y, z:o.z },
 				rot:{ x:fwd.x, y:fwd.y, z:fwd.z } } );
 		}
+		// Ask for sectors around us when we cross into a new one. The server
+		// owns the nearest-first order and the record of what we already have,
+		// so this says only where and how far -- never which sectors.
+		const cluster = db.world.currentCluster;
+		if( cluster && cluster.id ) {
+			const size = cluster.sectorSizeX;
+			const unit = cluster.voxelUnitSize || 1;
+			// Position in VOXELS, which is what the server divides by sector
+			// size -- m.origin is in world units.
+			const sx = Math.floor( ( o.x / unit ) / size );
+			const sy = Math.floor( ( o.y / unit ) / size );
+			const sz = Math.floor( ( o.z / unit ) / size );
+			if( sx !== lastNeed.x || sy !== lastNeed.y || sz !== lastNeed.z ) {
+				lastNeed.x = sx; lastNeed.y = sy; lastNeed.z = sz;
+				db.websocket.send( { op:"need", wid:db.world.id, cid:cluster.id,
+					size, rangeH:STREAM_RANGE_H, rangeV:STREAM_RANGE_V,
+					pos:{ x:o.x / unit, y:o.y / unit, z:o.z / unit } } );
+				console.log( "-> need sectors around", sx+","+sy+","+sz,
+					"range", STREAM_RANGE_H+"/"+STREAM_RANGE_V );
+			}
+		}
+
 		// `forward` hands back a pooled vector; release it.
 		if( fwd?.delete ) fwd.delete();
 	}
@@ -603,19 +689,48 @@ class Db  {
 		// here asked for it, so it is matched against the sectors we hold.
 		applySectorPush( msg ) {
 			if( !msg?.data || !msg.pos ) return;
-			const sector = liveSectors.get(
-				sectorKey( msg.cid, msg.pos.x, msg.pos.y, msg.pos.z ) );
+			const { x, y, z } = msg.pos;
+			let sector = liveSectors.get( sectorKey( msg.cid, x, y, z ) );
+
 			if( !sector ) {
-				// We do not have this sector loaded; nothing to update. It will
-				// come down with current contents whenever we do load it.
-				return;
+				// Streaming: the server is sending a sector we have never
+				// visited, so it has to be CREATED, not just filled. (Edits
+				// pushed from another client always name a sector we already
+				// hold; streaming is what makes this branch necessary.)
+				const cluster = db.world.currentCluster;
+				if( !cluster ) return;
+				if( msg.cid && cluster.id !== msg.cid ) return;
+
+				// getSector creates on demand -- and createSector asks the
+				// server for contents, which we already have in hand. Suppress
+				// that or every streamed sector immediately requests itself.
+				creatingFromPush = true;
+				try { sector = cluster.getSector( x, y, z ); }
+				finally { creatingFromPush = false; }
+				if( !sector ) return;
+				liveSectors.set( sectorKey( msg.cid, x, y, z ), sector );
 			}
-			console.log( "<~ pushed sector", msg.pos.x+","+msg.pos.y+","+msg.pos.z,
-				"from another client -", msg.data.length+"B" );
+
+			pushStats.total++;
+			if( msg.empty ) pushStats.empty++;
+			else pushStats.filled++;
+			if( pushStats.total % 20 === 1 )
+				console.log( "<~ sectors in:", pushStats.total,
+					"(" + pushStats.filled + " with content,",
+					pushStats.empty + " empty), meshes attached:",
+					pushStats.meshed );
+
+			// An empty (uniform) sector still has to be created so the cluster
+			// knows the space is accounted for, but there is nothing to unpack
+			// and nothing to mesh.
+			if( msg.empty ) return;
 			bytesToSector( sector, msg.data );
 		},
 
 		loadSector( into ) {
+			// Created in response to a pushed sector whose contents we already
+			// have -- asking for it back would double every streamed sector.
+			if( creatingFromPush ) return Promise.resolve( into );
 			if( !db.websocket?.loadSector ) return Promise.resolve( into );
 			liveSectors.set( sectorKey( into.cluster?.id,
 				into.pos.x, into.pos.y, into.pos.z ), into );

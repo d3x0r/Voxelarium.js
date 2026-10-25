@@ -402,13 +402,20 @@ var status_line;
   			if( !Voxelarium.Settings.use_basic_material ){
   							glow.makeComposers( renderer, scene
   								, ()=>{
+  									// Guarded: a sector only gets solid_geometry when it is
+  									// first meshed, and a streamed empty sector never is.
+  									// This walked every sector in the cluster assuming
+  									// geometry existed, which held only while the editor's
+  									// one hand-made sector was the whole world.
   									clusters.forEach( (cluster)=>{ cluster.SectorList.forEach( (sector)=>{
-  										sector.solid_geometry.geometry.uniforms.edge_only = 0;
+  										if( sector.solid_geometry )
+  											sector.solid_geometry.geometry.uniforms.edge_only = 0;
   									})})
   								}
   								, scene2
   								, ()=>{
   									clusters.forEach( (cluster)=>{ cluster.SectorList.forEach( (sector)=>{
+  										if( !sector.solid_geometry ) return;
   										sector.solid_geometry.geometry.uniforms.edge_only = 1;
   									})})
   								}
@@ -446,12 +453,14 @@ var status_line;
 													glow.makeComposers( effect, scene
 														, ()=>{
 															clusters.forEach( (cluster)=>{ cluster.SectorList.forEach( (sector)=>{
+																if( !sector.solid_geometry ) return;
 																sector.solid_geometry.geometry.uniforms.edge_only = 0;
 															})})
 														}
 														, scene2
 														, ()=>{
 															clusters.forEach( (cluster)=>{ cluster.SectorList.forEach( (sector)=>{
+																if( !sector.solid_geometry ) return;
 																sector.solid_geometry.geometry.uniforms.edge_only = 1;
 															})})
 														}
@@ -806,6 +815,13 @@ function initVoxelarium() {
 
 			Voxelarium.controls.orbit.center = cluster.pivot;
 			Voxelarium.controls.game.clusters = clusters;
+
+			// The db needs a cluster handle to place sectors the server
+			// streams at us -- a pushed sector for a position we have never
+			// visited has to be created, not just filled. The only other
+			// assignment of this sits inside the /* */ block at line 756 of
+			// src/Voxelarium.db.js, so currentCluster has always been null here.
+			Voxelarium.db.world.cluster = cluster;
 
 			//var sector = Voxelarium.Sector(cluster,0,-1,0);
 			var sector = cluster.createSector( 0, 0, 0 );
