@@ -1,0 +1,578 @@
+import THREE from "../../three.loader.js"
+import {
+	positionLocal, normalLocal, attribute,
+	mod, abs, pow, min, mix, float, uniform, select,
+	texture, vec2, int,
+} from "three/tsl"
+import { Voxelarium } from "../Voxelarium.core.js"
+import mt2 from "./marchingtetrahedra2.js"
+import { voxelTextureArray, layerOf } from "./voxelTextureArray.js"
+
+// Isosurface meshing for a sector, over the marching-tetrahedra mesher.
+//
+// The mesher wants a scalar field plus a parallel material array. Voxelarium
+// stores type objects in sector.data.data and a scalar in sector.data.mass, so
+// this converts between the two.
+//
+// SIGN: solid is POSITIVE, void is NEGATIVE. The mesher negates the field on
+// read (`d ? -d : -1e-30`), so d>0 is inside. Void must be -1 and never 0:
+// zero becomes -1e-30 and classifies as barely solid, which leaves degenerate
+// tets smeared along every boundary instead of a surface.
+//
+// Mass is fullness: a part-mined voxel at +0.3 pulls the crossing toward
+// itself, eroding the surface inward. Uniform mass 1 reproduces block
+// boundaries exactly, so an unmined world meshes to the same shape the cube
+// mesher draws -- which is the correctness check for this whole path.
+
+const VOID_FIELD = -1;
+
+// Face and edge colour per voxel type.
+//
+// DrawInfo decides WHERE those come from, exactly as the cube path decides it
+// (geometrybuffer.js makeVoxCube): ZVOXEL_DRAWINFO_SHADER means the type is
+// drawn by the shader alone, from properties.FaceColor and properties.EdgeColor
+// -- it may still own an atlas tile, but that tile is its inventory icon, not
+// its surface. Without the flag the texture is the surface, and the face/edge
+// tinting is laid OVER it.
+//
+// Sampling the tile regardless is what made BlackRock read as near-black: its
+// icon averages 0.03,0.04,0.07, while in the world it is a black face with
+// bright blue edges at EdgePower 400.
+//
+// Textured types mostly carry no FaceColor, so for those the averaged tile
+// stands in for the texture until the smooth path samples a texture array
+// directly. That average is cached per type object, but only once it is
+// non-blank: images arrive asynchronously and a sector meshes as soon as its
+// types resolve, which is earlier.
+const FALLBACK_FACE = [ 0.60, 0.64, 0.68 ];
+const DEFAULT_EDGE  = [ 0x9f / 255, 0xd8 / 255, 0xff / 255 ];
+const FALLBACK_COLORS = { face: FALLBACK_FACE, edge: DEFAULT_EDGE, hasEdge: false };
+const colorCache = new Map();
+
+// The voxel configs give colours as THREE.Vector4 (alpha carried but unused
+// here); tolerate a plain object or an array too.
+function rgbOf( v, fallback ) {
+	if( !v ) return fallback;
+	if( typeof v.x === "number" ) return [ v.x, v.y, v.z ];
+	if( v.length >= 3 ) return [ v[ 0 ], v[ 1 ], v[ 2 ] ];
+	return fallback;
+}
+
+function typeColors( index ) {
+	const type = Voxelarium.Voxels.types[ index ];
+	if( !type ) return FALLBACK_COLORS;
+
+	const hit = colorCache.get( type );
+	if( hit ) return hit;
+
+	const props = type.properties || {};
+	// Edge colour is configuration either way -- it is what a scanner or a
+	// border effect would vary, and it never comes from the texture.
+	//
+	// hasEdge is the important half: a type with no EdgeColor gets NO modulous
+	// highlight, it does not get a default one. The cube path works the same
+	// way round -- a textured voxel is drawn by addSimpleQuadTex with no edge
+	// colour at all, and the modulous highlight is what it falls back to when
+	// there is no texture. Handing every type a default blue put the grid on
+	// copper, which reads as a global edge mode that nothing asked for.
+	const hasEdge = !!props.EdgeColor;
+	const edge = rgbOf( props.EdgeColor, DEFAULT_EDGE );
+
+	if( ( props.DrawInfo & Voxelarium.ZVOXEL_DRAWINFO_SHADER ) !== 0 ) {
+		// Shader-drawn: no texture read at all, and nothing async to wait for,
+		// so this caches immediately.
+		const out = { face: rgbOf( props.FaceColor, FALLBACK_FACE ), edge, hasEdge };
+		colorCache.set( type, out );
+		return out;
+	}
+
+	// Sample the ATLAS, not the type's own image.
+	//
+	// Calling type.image.imageSurface() here put a NATIVE call inside the mesh
+	// path, and a native abort (ToLocalChecked on an empty MaybeLocal) cannot
+	// be caught by the try below -- it takes the process down. The atlas
+	// already holds every tile, and its DataTexture was built from
+	// canvas.imageSurface(), so texture.image.data IS those pixels, already in
+	// JS. No new native call.
+	const atlas = Voxelarium.TextureAtlas;
+	const px = atlas?.texture?.image?.data;
+	const coords = type.textureCoords?.coord;
+	// No tile yet (texture still downloading, or the blit was skipped): use the
+	// fallback WITHOUT caching, so it is recomputed once the tile lands.
+	if( !px || !coords || !coords.size || !coords.size.x ) {
+		reportTintMiss( index, type,
+			!px ? "atlas has no pixel data yet"
+			: !coords ? "type has no textureCoords (texture never loaded?)"
+			: "textureCoords has zero size (atlas full, or blit was skipped)" );
+		return { face: FALLBACK_FACE, edge, hasEdge };
+	}
+
+	let tint = FALLBACK_FACE;
+	try {
+		const H = atlas.canvas.height;
+		// Row pitch from the buffer, not from width: sack surfaces allocate to
+		// pwidth, which can exceed the visible width.
+		const stride = ( px.length / H ) | 0;
+		const x0 = Math.round( coords.position.x * atlas.canvas.width );
+		const size = atlas.texture_size;
+		// Sack surfaces are stored BOTTOM-UP: tile row 0 lives at memory row
+		// H - y - size. Measured, not assumed -- an orientation probe summed
+		// both candidate rows and only the flipped one had any content
+		// (top-down 0/0/0 vs bottom-up 1992/2475/4514). The atlas's own UVs
+		// agree: they emit `1 - scalar*y_ofs` for V.
+		const y0 = H - Math.round( coords.position.y * H ) - size;
+
+		let r = 0, g = 0, b = 0, n = 0;
+		for( let y = 0; y < size; y += 4 ) {
+			const row = ( y0 + y ) * stride;
+			for( let x = 0; x < size; x += 4 ) {
+				const i = row + ( x0 + x ) * 4;
+				// RGBA: the decoders run in GL colour mode, so no swap.
+				r += px[ i ]; g += px[ i + 1 ]; b += px[ i + 2 ];
+				n++;
+			}
+		}
+		if( n ) tint = [ r / n / 255, g / n / 255, b / n / 255 ];
+
+	} catch( err ) {
+		// An unreadable tile is not worth failing a mesh over.
+	}
+
+	// Do NOT cache an empty sample.
+	//
+	// The tile's pixels can still be absent when this first runs -- textures
+	// stream in, and a sector meshes as soon as its types resolve, which is
+	// earlier. Caching the all-zero read froze every material at black for the
+	// rest of the session, which is why a colour could appear briefly and then
+	// never come back: the first mesh after the tile landed was fine, a later
+	// one sampled early and poisoned the cache.
+	//
+	// Returning uncached means the next remesh tries again, and the
+	// texture-arrival path already triggers one.
+	if( tint[0] === 0 && tint[1] === 0 && tint[2] === 0 ) {
+		reportTintMiss( index, type, "tile is still blank in the atlas" );
+		return { face: FALLBACK_FACE, edge, hasEdge };
+	}
+
+	const out = { face: tint, edge, hasEdge };
+	colorCache.set( type, out );
+	if( tintLogged < 12 ) {
+		tintLogged++;
+		console.log( "[tint]", index, type.name || type.VoxelTypeName || "?",
+			"-> face", tint.map( v => v.toFixed( 2 ) ).join( "," ),
+			"edge", edge.map( v => v.toFixed( 2 ) ).join( "," ) );
+	}
+	return out;
+}
+let tintLogged = 0;
+
+// Why a type has no tint yet, reported once each, so "it flickered then went
+// grey" can be separated from "its texture never arrived".
+const tintMissLogged = new Set();
+function reportTintMiss( index, type, why ) {
+	if( tintMissLogged.has( index ) || tintMissLogged.size > 12 ) return;
+	tintMissLogged.add( index );
+	console.log( "[tint] no tint for", index,
+		type?.name || type?.VoxelTypeName || "?", "-", why );
+}
+
+
+// Plain lit material for the isosurface.
+//
+// NOT the voxel shader: that one needs per-vertex in_Color / in_FaceColor /
+// in_Modulous / in_Pow / in_Flags, which the tetrahedra mesher does not emit.
+// Wiring the atlas and the type blending (types1/types2/deltas ARE returned,
+// so the data is there) is the next step; this is enough to see the surface.
+let sharedMaterial = null;
+let sharedTexture = null;
+export function isoMaterial( voxelUnitSize = 0.1 ) {
+	// The texture node captures the texture OBJECT, so the material has to be
+	// rebuilt if the array is reallocated (which happens only when the voxel
+	// type table grows). Tile data landing later is just a needsUpdate on the
+	// same object and needs nothing here.
+	if( sharedMaterial && sharedTexture === voxelTextureArray() )
+		return sharedMaterial;
+	sharedMaterial = null;
+
+	sharedMaterial = new THREE.MeshStandardNodeMaterial( {
+		roughness: 0.9, metalness: 0.0,
+		side: THREE.FrontSide,
+		// Flat shading suits this surface: the mesher emits an independent
+		// vertex per crossing, so there is no sharing for smooth normals to
+		// average over anyway.
+		flatShading: true,
+	} );
+
+	// The modulous grid -- the same edge/face highlight the cube material
+	// draws, which is colour only.
+	//
+	// On cubes this comes from an in_Modulous attribute holding the position
+	// within the face. An isosurface has no faces and no UVs, but it does not
+	// need them: the grid is a property of the voxel lattice, so it can be
+	// derived from position. positionLocal is cluster space (geometry is baked
+	// there), so dividing by the voxel size gives position in voxel units and
+	// the fractional part is the position within a cell.
+	const unit = uniform( voxelUnitSize );
+	const p = positionLocal.div( unit );
+
+	const half = float( 0.5 ), one = float( 1 ), four = float( 4 ), qtr = float( 0.25 );
+	const edgePow = uniform( 200 );        // same default as the cube mesher's in_Pow
+
+	// Distance from the centre of the cell on each axis, as the cube material
+	// does: pow( abs( 0.25 - m^2 ) * 4, pow ) peaks at the cell boundary.
+	const edgeOn = ( c ) => {
+		const m = mod( c.add( half ), one ).sub( half );
+		return pow( abs( qtr.sub( m.mul( m ) ).mul( four ) ), edgePow );
+	};
+
+	// Weight each axis by how TANGENT it is to the surface. On a +Y face the
+	// Y term would otherwise sit at the cell boundary everywhere and wash the
+	// whole face out; weighting by (1 - |n.y|) drops it and leaves the X and Z
+	// lines, which is exactly what the cube material draws on that face.
+	const n = abs( normalLocal );
+	// ...and gated per type. A type with no EdgeColor gets no grid at all: the
+	// modulous highlight is what the cube path falls back to when a voxel has
+	// no texture, not something laid over every surface. Copper is textured and
+	// configures no edge, so for copper this is 0 and the grid disappears.
+	const edgeEnable = attribute( "edgeOn", "float" );
+	const g = min( one,
+		edgeOn( p.x ).mul( one.sub( n.x ) )
+			.add( edgeOn( p.y ).mul( one.sub( n.y ) ) )
+			.add( edgeOn( p.z ).mul( one.sub( n.z ) ) ) ).mul( edgeEnable );
+
+	// TRIPLANAR material sampling.
+	//
+	// An isosurface has no UVs -- there is no face to parameterise -- so the
+	// texture has to come from position. Project the same layer down all three
+	// axes and weight each by how much the surface faces that axis; on a flat
+	// wall one projection dominates and the other two fade out, and on a bevel
+	// they cross-fade, which is what keeps the strokes from smearing.
+	//
+	// uv is positionLocal in VOXEL units, so one texture tile covers one voxel
+	// and the texture lines up with the lattice the modulous grid draws. The
+	// layer is the voxel type index straight from the mesher -- no atlas
+	// arithmetic, because each layer is its own 0..1 image.
+	const texArray = voxelTextureArray();
+	const triNormal = abs( normalLocal );
+	const wsum = triNormal.x.add( triNormal.y ).add( triNormal.z ).max( float( 1e-4 ) );
+	const w = triNormal.div( wsum );
+
+	const sampleLayer = ( layer ) => {
+		if( !texArray ) return null;
+		// ROUND, do not truncate.
+		//
+		// The layer is constant across a triangle, but it still travels as an
+		// interpolated float, so a fragment sees 25.999997 or 26.000003 rather
+		// than 26. int() truncates, so the low side lands on layer 25 -- an
+		// unrelated texture -- and the triangle comes out striped in two
+		// materials along the interpolation gradient, shifting as the camera
+		// moves. Adding a half before truncating makes every fragment of the
+		// triangle agree.
+		const l = int( layer.max( float( 0 ) ).add( float( 0.5 ) ) );
+		return texture( texArray, vec2( p.z, p.y ) ).depth( l ).mul( w.x )
+			.add( texture( texArray, vec2( p.x, p.z ) ).depth( l ).mul( w.y ) )
+			.add( texture( texArray, vec2( p.x, p.y ) ).depth( l ).mul( w.z ) );
+	};
+
+	// Face colour per material: the array texture where the type has a layer,
+	// its configured FaceColor where it does not (ZVOXEL_DRAWINFO_SHADER types,
+	// which own a tile only as an inventory icon). Negative layer means "no
+	// texture", so the select is what keeps BlackRock's black-face/blue-edge
+	// look while copper gets its brushed strokes.
+	const layerA = attribute( "matLayer", "vec2" ).x, layerB = attribute( "matLayer", "vec2" ).y;
+	const colorA = attribute( "color", "vec3" ), colorB = attribute( "color2", "vec3" );
+	const sA = sampleLayer( layerA ), sB = sampleLayer( layerB );
+	const matA = sA ? select( layerA.lessThan( float( 0 ) ), colorA, sA.rgb ) : colorA;
+	const matB = sB ? select( layerB.lessThan( float( 0 ) ), colorB, sB.rgb ) : colorB;
+	const faceAttr = mix( matA, matB, attribute( "matBlend", "float" ) );
+
+	// Edge colour stays per-vertex configuration -- it is what a scanner or a
+	// border effect would vary, and it never comes from the texture. The cube
+	// path draws exactly this pair (geometrybuffer.js makeVoxCube).
+	const edgeColor = attribute( "edgeColor", "vec3" );
+
+	// edge_only: the glow pass renders scene2 a SECOND time and adds the
+	// bloomed result over the normal pass. The cube material exposes this
+	// uniform through userData.edgeOnly so glow.renderer.js can switch it, and
+	// in that pass it emits ONLY the glowing edges.
+	//
+	// Without it a material renders fully lit in both passes, so every sector
+	// contributes its full brightness twice -- which is why the scene got
+	// steadily lighter as more smooth sectors streamed in.
+	const edgeOnly = uniform( 0 );
+	const litColor = mix( faceAttr, edgeColor, g );
+	const glowColor = edgeColor.mul( g );          // lines only, no surface
+	sharedMaterial.colorNode = select( edgeOnly.greaterThan( float( 0.5 ) ),
+		glowColor, litColor );
+
+	// glow.renderer.js looks for exactly this.
+	sharedMaterial.userData.edgeOnly = edgeOnly;
+
+	// Exposed for tuning without an edit: material.uniforms.edge_pow.value etc.
+	sharedMaterial.uniforms = {
+		unit, edge_pow: edgePow, edge_only: edgeOnly,
+	};
+	sharedTexture = texArray;
+	return sharedMaterial;
+}
+
+// Border behaviour when a neighbouring sector is not loaded. See the design
+// note: these are not three variants of one thing. `inside`/`outside` are pad
+// VALUES; `open` is a cell range (skip the boundary cells entirely).
+export const BORDER = {
+	// Beyond the edge is solid: rock continues, no false cliff. Right when you
+	// are inside a body digging outward.
+	inside  : "inside",
+	// Beyond the edge is empty: the sector caps itself. Right for a finite
+	// body, where the void outside is the truth rather than a placeholder, and
+	// the safer default while streaming because it is always watertight.
+	outside : "outside",
+	// Assert nothing: emit no geometry touching the border and let whoever
+	// owns the other side draw it. NOT watertight -- collision can fall through
+	// a gap that exists only because a sector has not arrived yet.
+	open    : "open",
+};
+
+// Build the padded scalar field and material array for a sector.
+//
+// The grid is N+2 on each axis: samples at voxel centres give only (N-1)^3
+// cells across N samples, so without a border ring the surface would stop one
+// voxel short on every face. Sample i corresponds to voxel (i-1).
+export function buildField( sector, border = BORDER.outside ) {
+	const cluster = sector.cluster;
+	const N = cluster.sectorSizeX;      // cubic sectors assumed, as elsewhere
+	const D = N + 2;
+	const data = new Float32Array( D * D * D );
+	const elem = new Uint16Array( D * D * D );
+
+	const types = Voxelarium.Voxels.types;
+	const voidType = types[ 0 ];
+	// NB voxels are read through `from`, which is this sector for the interior
+	// and a neighbour for the border ring -- so there are no hoisted
+	// sector.data references here to accidentally use for a border sample.
+
+	// Index map for type objects -> indices, same approach the codec uses.
+	const typeIndex = new Map();
+	types.forEach( ( t, i ) => { if( t && !typeIndex.has( t ) ) typeIndex.set( t, i ); } );
+
+	const padValue = border === BORDER.inside ? 1 : VOID_FIELD;
+
+	// Neighbour lookup, cached per offset.
+	//
+	// The border ring must come from the ADJACENT SECTORS, not from a constant.
+	// Padding it with a constant makes every sector cap itself at its own
+	// edges, and where two sectors meet you get a crease down the join -- both
+	// surfaces curving away to their own boundary instead of continuing into
+	// each other. The pad mode is only the fallback for a neighbour that has
+	// not arrived.
+	//
+	// Looked up through cluster.getSector( ..., true ) rather than
+	// sector.near_sectors because the ring includes edges and corners, which
+	// need diagonal neighbours; near_sectors only holds the six faces.
+	const neighbours = new Map();
+	const neighbourAt = ( sx, sy, sz ) => {
+		const k = sx + "," + sy + "," + sz;
+		if( neighbours.has( k ) ) return neighbours.get( k );
+		const found = cluster.getSector(
+			sector.pos.x + sx, sector.pos.y + sy, sector.pos.z + sz, true ) || null;
+		neighbours.set( k, found );
+		return found;
+	};
+
+	for( let z = 0; z < D; z++ ) {
+		for( let y = 0; y < D; y++ ) {
+			for( let x = 0; x < D; x++ ) {
+				const di = ( z * D + y ) * D + x;
+				const vx = x - 1, vy = y - 1, vz = z - 1;
+
+				// Border ring: read the neighbouring sector so the two surfaces
+				// continue into each other instead of each capping itself.
+				let from = sector, lx = vx, ly = vy, lz = vz;
+				if( vx < 0 || vy < 0 || vz < 0 || vx >= N || vy >= N || vz >= N ) {
+					const sx = vx < 0 ? -1 : vx >= N ? 1 : 0;
+					const sy = vy < 0 ? -1 : vy >= N ? 1 : 0;
+					const sz = vz < 0 ? -1 : vz >= N ? 1 : 0;
+					const near = neighbourAt( sx, sy, sz );
+					if( !near || !near.data?.data ) {
+						// Not loaded. `open` would mean skipping the cells that
+						// touch this ring; inside/outside assert a value.
+						data[ di ] = padValue;
+						elem[ di ] = 0;
+						continue;
+					}
+					from = near;
+					lx = vx - sx * N; ly = vy - sy * N; lz = vz - sz * N;
+				}
+
+				const si = from.getOffset( lx, ly, lz );
+				const t = from.data.data[ si ];
+				const m = from.data.mass[ si ];
+
+				// mass IS the field when the generator supplied one: a signed
+				// density over [-1,+1] whose zero crossing is the surface, so
+				// it can sit anywhere inside a voxel. That sub-voxel freedom is
+				// the entire reason to mesh an isosurface rather than cubes.
+				//
+				// A voxel may legitimately be rock at a NEGATIVE density -- the
+				// eroded outer shell of a body, or something part-mined -- so
+				// the type is not what decides inside from outside. Only the
+				// sign does.
+				if( typeof m === "number" && m !== 0 ) {
+					data[ di ] = m;
+					elem[ di ] = t && t !== voidType ? ( typeIndex.get( t ) ?? 0 ) : 0;
+					continue;
+				}
+
+				// No density (a sector stored before density existed, or a
+				// hand-filled one): fall back to a binary field from the type.
+				// Correct, but the surface can then only land on cell
+				// boundaries -- it will look like the cube mesher.
+				if( !t || t === voidType ) {
+					data[ di ] = VOID_FIELD;
+					elem[ di ] = 0;
+				} else {
+					data[ di ] = 1;
+					elem[ di ] = typeIndex.get( t ) ?? 0;
+				}
+			}
+		}
+	}
+
+	return { data, elem, dims: [ D, D, D ], N };
+}
+
+// Mesh a sector into a THREE.BufferGeometry positioned in CLUSTER space, to
+// match what the cube mesher produces (it bakes Sector_Display_* into vertex
+// positions, so sector meshes need a parent and no transform).
+//
+// Coordinate mapping: sample i is voxel (i-1), whose centre sits at
+// (i-1+0.5)*voxelSize. So a mesher output coordinate g maps to
+// (g - 0.5) * voxelSize. That is what makes the isosurface land on the same
+// planes as the cube mesher's faces -- without it the surface sits half a
+// voxel off, which is the bias to watch for if this ever looks shifted.
+export function meshSector( sector, opts = {} ) {
+	const border = opts.border || BORDER.outside;
+	const cluster = sector.cluster;
+	const s = cluster.voxelUnitSize;
+	const N = cluster.sectorSizeX;
+
+	const field = buildField( sector, border );
+	const result = mt2( field.data, field.dims, { elements: { data: field.elem } } );
+
+	const verts = result.vertices;
+	if( !verts.length ) return null;
+
+	// Sector origin in cluster space, same expression the cube mesher uses.
+	const ox = sector.pos.x * N * s;
+	const oy = sector.pos.y * N * s;
+	const oz = sector.pos.z * N * s;
+
+	// NON-INDEXED, one vertex per triangle corner.
+	//
+	// Not for the normals (flat shading would have been reason enough) but for
+	// the MATERIAL LAYERS. A layer index cannot be interpolated: a triangle
+	// whose corners carry layers 1 and 26 would sample every layer in between
+	// across its face, painting a band of unrelated textures. Expanding the
+	// triangles lets each one carry a constant layer pair, so only the blend
+	// factor -- a float, which interpolates correctly -- varies across it.
+	//
+	// `faces` is an array of [a,b,c] triples, not a flat index list.
+	const faces = result.faces;
+	const t1 = result.types1, t2 = result.types2, td = result.deltas;
+	const n = faces.length * 3;
+
+	const position = new Float32Array( n * 3 );
+	const color1 = new Float32Array( n * 3 );   // material A, flat colour
+	const color2 = new Float32Array( n * 3 );   // material B, flat colour
+	const edges  = new Float32Array( n * 3 );
+	const layers = new Float32Array( n * 2 );   // array-texture layer, -1 = none
+	const blend  = new Float32Array( n );       // 0 = all A, 1 = all B
+	const edgeOn = new Float32Array( n );       // 1 only where EdgeColor is configured
+
+	// Material weight per voxel type across one triangle, reused per face.
+	const weight = new Map();
+	// Contribution of one corner: each non-void end of the crossed edge, by how
+	// far along the crossing sits. deltas is the position along the edge -- at 1
+	// the vertex sits on the `types1` end, at 0 on the `types2` end.
+	//
+	// Void contributes nothing. Every vertex is on a crossing, so one end is
+	// void by definition; counting it dragged every surface halfway toward the
+	// fallback grey no matter what it was made of.
+	const addCorner = ( i, into, scale ) => {
+		const i1 = t1 ? t1[ i ] : 0, i2 = t2 ? t2[ i ] : 0;
+		const f = td ? td[ i ] : 0.5;
+		if( i1 ) into.set( i1, ( into.get( i1 ) || 0 ) + f * scale );
+		if( i2 ) into.set( i2, ( into.get( i2 ) || 0 ) + ( 1 - f ) * scale );
+	};
+
+	for( let fi = 0; fi < faces.length; fi++ ) {
+		const face = faces[ fi ];
+
+		// The triangle's two dominant materials, over all three corners.
+		weight.clear();
+		addCorner( face[0], weight, 1 );
+		addCorner( face[1], weight, 1 );
+		addCorner( face[2], weight, 1 );
+		let mA = 0, wA = -1, mB = 0, wB = -1;
+		for( const [ m, w ] of weight ) {
+			if( w > wA ) { mB = mA; wB = wA; mA = m; wA = w; }
+			else if( w > wB ) { mB = m; wB = w; }
+		}
+		if( !mA ) mA = 0;
+		if( !mB ) mB = mA;              // single material: both ends the same
+
+		const cA = typeColors( mA ), cB = typeColors( mB );
+		const lA = layerOf( mA ), lB = layerOf( mB );
+		// Edge colour and whether there IS an edge both follow the dominant
+		// material -- it is configuration, and a seam between two types is not
+		// worth a second edge attribute.
+		const ec = cA.edge;
+		const eon = cA.hasEdge ? 1 : 0;
+
+		for( let c = 0; c < 3; c++ ) {
+			const vi = face[ c ];
+			const o = fi * 3 + c;
+			const v = verts[ vi ];
+			position[ o*3 + 0 ] = ox + ( v[0] - 0.5 ) * s;
+			position[ o*3 + 1 ] = oy + ( v[1] - 0.5 ) * s;
+			position[ o*3 + 2 ] = oz + ( v[2] - 0.5 ) * s;
+
+			color1[ o*3 + 0 ] = cA.face[0];
+			color1[ o*3 + 1 ] = cA.face[1];
+			color1[ o*3 + 2 ] = cA.face[2];
+			color2[ o*3 + 0 ] = cB.face[0];
+			color2[ o*3 + 1 ] = cB.face[1];
+			color2[ o*3 + 2 ] = cB.face[2];
+			edges[ o*3 + 0 ] = ec[0];
+			edges[ o*3 + 1 ] = ec[1];
+			edges[ o*3 + 2 ] = ec[2];
+
+			layers[ o*2 + 0 ] = lA;
+			layers[ o*2 + 1 ] = lB;
+
+			// This corner's own mix, expressed on the triangle's (A,B) basis.
+			let b = 0;
+			if( mB !== mA ) {
+				weight.clear();
+				addCorner( vi, weight, 1 );
+				const a = weight.get( mA ) || 0, bb = weight.get( mB ) || 0;
+				if( a + bb > 0 ) b = bb / ( a + bb );
+			}
+			blend[ o ] = b;
+			edgeOn[ o ] = eon;
+		}
+	}
+
+	const geometry = new THREE.BufferGeometry();
+	geometry.setAttribute( "position", new THREE.BufferAttribute( position, 3 ) );
+	geometry.setAttribute( "color", new THREE.BufferAttribute( color1, 3 ) );
+	geometry.setAttribute( "color2", new THREE.BufferAttribute( color2, 3 ) );
+	geometry.setAttribute( "edgeColor", new THREE.BufferAttribute( edges, 3 ) );
+	geometry.setAttribute( "matLayer", new THREE.BufferAttribute( layers, 2 ) );
+	geometry.setAttribute( "matBlend", new THREE.BufferAttribute( blend, 1 ) );
+	geometry.setAttribute( "edgeOn", new THREE.BufferAttribute( edgeOn, 1 ) );
+	// Non-indexed, so this gives true face normals.
+	geometry.computeVertexNormals();
+
+	return geometry;
+}

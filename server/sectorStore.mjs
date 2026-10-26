@@ -44,7 +44,7 @@ export async function load( worldId, clusterId, x, y, z ) {
 }
 
 // `data` is a voxelCodec Uint8Array.
-export async function store( worldId, clusterId, x, y, z, data, generatorVersion ) {
+export async function store( worldId, clusterId, x, y, z, data, generatorVersion, dens ) {
 	if( !l.storage ) throw new Error( "sectorStore: object storage is not open yet" );
 	const id = key( worldId, clusterId, x, y, z );
 	await l.storage.put( {
@@ -53,6 +53,12 @@ export async function store( worldId, clusterId, x, y, z, data, generatorVersion
 		cluster : clusterId || null,
 		x: x | 0, y: y | 0, z: z | 0,
 		data,
+		// Signed density, quantised (src/voxelCodec.mjs). Must persist: once a
+		// voxel can be rock at density -0.4, that number is not derivable from
+		// the type, so a mined surface would snap back to block planes on
+		// reload without it. Null for sectors stored before density existed --
+		// the client falls back to deriving a binary field from types.
+		dens: dens || null,
 		generatorVersion : generatorVersion ?? null,
 		modified : new Date(),
 	}, { id } );

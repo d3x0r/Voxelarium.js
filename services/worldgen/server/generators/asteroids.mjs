@@ -33,6 +33,11 @@ export const defaults = {
 	minRadius   : 8,        // voxels
 	maxRadius   : 26,
 	roughness   : 0.35,     // 0 = spheres, 0.5 = very lumpy
+	// Width, in voxels, over which density runs from +1 to -1 across the
+	// surface. ~1 gives a crossing that can sit anywhere within a voxel
+	// (smooth); much less than 1 snaps back toward block planes; much more
+	// smears the surface into a soft blob and loses the silhouette.
+	falloff     : 1.2,
 	noiseScale  : 7,        // voxels per noise lattice step
 	oreChance   : 0.04,     // fraction of body voxels that become ore
 	oreScale    : 3,        // ore clumping, in voxels
@@ -83,6 +88,10 @@ export function generate( world, sx, sy, sz, size ) {
 	const out = new Uint16Array( size * size * size );   // zero-filled = void
 	if( palette.void !== 0 ) out.fill( palette.void );
 
+	// Parallel signed density field. -1 is vacuum: NOT 0, which the mesher
+	// treats as barely-solid and which gives the surface nowhere to sit.
+	const dens = new Float32Array( size * size * size ).fill( -1 );
+
 	const cellVoxels = cfg.cellSectors * size;
 
 	// Sector bounds in world voxels.
@@ -113,7 +122,7 @@ export function generate( world, sx, sy, sz, size ) {
 				if( dx * dx + dy * dy + dz * dz <= maxR * maxR ) bodies.push( b );
 			}
 
-	if( !bodies.length ) return out;   // wholly void: codec makes this ~11 bytes
+	if( !bodies.length ) return { types: out, density: dens };   // wholly void
 
 	for( const b of bodies ) {
 		// Clamp the fill loop to the body's own box intersected with the sector,
@@ -138,7 +147,34 @@ export function generate( world, sx, sy, sz, size ) {
 
 					const n = valueNoise( wx, wy, wz, seed, cfg.noiseScale );
 					const threshold = b.r * ( 1 - cfg.roughness + 2 * cfg.roughness * n );
-					if( d2 > threshold * threshold ) continue;
+
+					// Signed density rather than a yes/no test.
+					//
+					// The distance to the body's surface is already known here;
+					// the old code threw it away and emitted a binary in/out,
+					// which is why even a correct isosurface reproduced block
+					// planes. Expressed as a signed value over a one-voxel
+					// falloff, the crossing can land ANYWHERE inside a voxel --
+					// that sub-voxel freedom is the whole reason to mesh an
+					// isosurface instead of cubes.
+					//
+					// +1 well inside, -1 well outside, crossing 0 at the
+					// surface. Several bodies can overlap, so take the maximum:
+					// density is a union of fields, and the nearer surface wins.
+					const dist = Math.sqrt( d2 );
+					let density = ( threshold - dist ) / cfg.falloff;
+					if( density > 1 ) density = 1;
+					else if( density < -1 ) density = -1;
+
+					const di = row + lx;
+					if( density <= dens[ di ] ) continue;    // another body is closer
+					dens[ di ] = density;
+
+					// Type follows the sign: a voxel is only material once the
+					// field says it has substance. Keeping the invariant
+					// `type === Void  <=>  density === -1` matters because every
+					// emptiness test in the client is `t === voidType`.
+					if( density <= -1 ) { out[ di ] = palette.void; continue; }
 
 					// Ore clumps rather than speckles: quantise the position so
 					// neighbouring voxels draw the same value.
@@ -146,11 +182,12 @@ export function generate( world, sx, sy, sz, size ) {
 					const isOre = hashUnit( Math.floor( wx / oq ), Math.floor( wy / oq ),
 						Math.floor( wz / oq ), seed, 7 ) < cfg.oreChance;
 
-					out[ row + lx ] = isOre ? palette.ore : palette.rock;
+					out[ di ] = isOre ? palette.ore : palette.rock;
 				}
 			}
 		}
 	}
 
-	return out;
+	// Both planes: types for material identity, density for the surface.
+	return { types: out, density: dens };
 }

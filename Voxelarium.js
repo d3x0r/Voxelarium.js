@@ -79,6 +79,10 @@ Object.assign( Voxelarium, { VERSION : "0.0.1",
 	     AltSpace : envFlag( "VOX_ALTSPACE", false ),
 	      use_basic_material : envFlag( "VOX_BASIC_MATERIAL", false ),
 	      use_vive : envFlag( "VOX_VIVE", false ),
+	      // Mesh sectors as an isosurface (marching tetrahedra) instead of
+	      // cubes. The cube mesh is still built and simply hidden, so this
+	      // swaps the look without changing what the world is made of.
+	      smooth_mesh : envFlag( "VOX_SMOOTH", false ),
 	  }
 	}
 );

@@ -69,17 +69,39 @@ Voxelarium.TextureAtlas = {
     	  //this.texture.needsUpdate = true;
 
     },
+    // Zeroed coordinates for a tile that could not be placed. Same shape the
+    // atlas-full path returns, so callers need no new case.
     add : function( image )
    {
        // The usual failure is add() landing before init(), in which case this
        // throws on canvas.drawImage and voxels.js swallows it -- the voxel then
        // has no textureCoords, so its faces are emitted with use_texture=false
        // and the shader falls through to the modulous edge highlight.
+       // These guards must RETURN, not just log.
+       //
+       // They used to fall through to the drawImage below, which hands the bad
+       // value to the native blit -- and that does
+       // `args[0]->ToObject(context).ToLocalChecked()` (sack_image_module.cc
+       // :934). ToObject on a non-object returns an EMPTY MaybeLocal and
+       // ToLocalChecked aborts the whole process: "FATAL ERROR:
+       // v8::ToLocalChecked Empty MaybeLocal". So a voxel PNG that failed to
+       // download -- which happens when the server drops a keep-alive
+       // connection mid-request -- took the client down with it.
+       //
+       // Returning zeroed coords instead leaves the voxel untextured, which is
+       // what the rest of the code already copes with: no textureCoords means
+       // faces are emitted with use_texture=false and the shader falls back to
+       // the modulous edge highlight.
        if( !this.canvas ) {
            console.error( "[atlas] add() BEFORE init() - no canvas yet; this tile is lost" );
-       } else if( !image || !image.width ) {
-           console.error( "[atlas] add() got no usable image:", image );
-       } else if( this.addLogged === undefined || this.addLogged < 3 ) {
+           return emptyCoords();
+       }
+       if( !image || !image.width || !image.height ) {
+           console.error( "[atlas] add() got no usable image:", image,
+               "- skipping the blit; this voxel will render untextured" );
+           return emptyCoords();
+       }
+       if( this.addLogged === undefined || this.addLogged < 3 ) {
            this.addLogged = ( this.addLogged || 0 ) + 1;
            console.log( "[atlas] add #" + this.addLogged, image.width + "x" + image.height,
                "-> slot", this.x_ofs + "," + this.y_ofs );
@@ -142,6 +164,18 @@ Voxelarium.TextureAtlas = {
   //      	sack.Volume().write( "frame"+(zz++)+".png", png );
        return coords;
    }
+}
+
+
+// Zeroed coordinates for a tile that could not be placed -- same shape as the
+// atlas-full path already returns, so callers need no new case.
+function emptyCoords() {
+    const coords = {
+        uvs : new Array( 8 ).fill( 0 ),
+        uv_array : new Array( 8 ).fill( 0 ),
+        coord : { position : { x:0, y:0 }, size : { x:0, y:0 } },
+    };
+    return coords;
 }
 
 var zz = 1;

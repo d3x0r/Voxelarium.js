@@ -194,15 +194,41 @@ export class Pawn {
 	}
 
 	// What other clients need to draw this pawn.
+	//
+	// TIME SYNCHRONISATION CONVENTION
+	//
+	// Two timestamps, and they answer different questions:
+	//
+	//   t   the ACTOR's clock -- when that player says they moved. Useful for
+	//       ordering an action against its own sender's history (e.g. ignoring
+	//       a move that predates a position already applied). NOT comparable
+	//       between players: their machines' clocks disagree by an unknown
+	//       amount.
+	//   st  THIS SERVER's clock, stamped as the message is built. Every client
+	//       estimates one offset against it, so every position from every
+	//       player lands on one shared timeline. That is what makes playback
+	//       of two remote players mutually consistent.
+	//
+	// The server can stamp freely because it does not RELAY the client's
+	// message -- handleMove reads the fields into the pawn and presence()
+	// builds a fresh object. There is no transcode to pay for, and no wrapper
+	// or separate clock-bias packet needed: the reference clock rides along
+	// with the data it orders.
 	presence() {
 		return { id:this.id, name:this.name,
 			pos:{ x:this.x, y:this.y, z:this.z },
-			rot:{ x:this.X, y:this.Y, z:this.Z } };
+			rot:{ x:this.X, y:this.Y, z:this.Z },
+			t: this.actedAt || Date.now(),
+			st: Date.now() };
 	}
 
 	handleMove( msg ) {
 		if( msg.pos ) { this.x = msg.pos.x; this.y = msg.pos.y; this.z = msg.pos.z; }
 		if( msg.rot ) { this.X = msg.rot.x; this.Y = msg.rot.y; this.Z = msg.rot.z; }
+		// Kept as the sender stamped it, never rewritten to server time: the
+		// two clocks mean different things and collapsing them would lose the
+		// only record of when the player actually acted.
+		this.actedAt = msg.t || Date.now();
 		// Position is broadcast but NOT stored on every move -- it changes many
 		// times a second and the pawn is written to object storage on world
 		// assignment and name change only. It is persisted when the client
@@ -319,7 +345,7 @@ export class Pawn {
 			for( const s of reply.sectors || [] ) {
 				nGenerated++;
 				this.send( { op:"sector", wid, cid, pos:{ x:s.x, y:s.y, z:s.z },
-					data:s.data, empty:s.empty, modified:false, push:true } );
+					data:s.data, dens:s.dens, empty:s.empty, modified:false, push:true } );
 			}
 		};
 
@@ -336,7 +362,7 @@ export class Pawn {
 			if( stored ) {
 				nStored++;
 				this.send( { op:"sector", wid, cid, pos:{ x, y, z },
-					data:stored.data, modified:true, push:true } );
+					data:stored.data, dens:stored.dens, modified:true, push:true } );
 				continue;
 			}
 
@@ -370,7 +396,7 @@ export class Pawn {
 			const stored = await sectorStore.load( wid, msg.cid, x, y, z );
 			if( stored ) {
 				this.send( { op:"sector", wid, pos, cid:msg.cid,
-					data:stored.data, modified:true } );
+					data:stored.data, dens:stored.dens, modified:true } );
 				return;
 			}
 
@@ -388,7 +414,7 @@ export class Pawn {
 			// with the request rather than being assumed to be 32.
 			const gen = await worldgen.generateSector( wid, x, y, z, msg.size );
 			this.send( { op:"sector", wid, pos, cid:msg.cid,
-				data:gen.data, empty:gen.empty, modified:false } );
+				data:gen.data, dens:gen.dens, empty:gen.empty, modified:false } );
 		} catch( err ) {
 			// An unreachable generator must not leave the client waiting on a
 			// sector that will never arrive -- it stalls the load chain exactly
@@ -410,7 +436,8 @@ export class Pawn {
 		}
 
 		try {
-			await sectorStore.store( wid, msg.cid, x, y, z, msg.data, msg.generatorVersion );
+			await sectorStore.store( wid, msg.cid, x, y, z, msg.data,
+				msg.generatorVersion, msg.dens );
 			this.send( { op:"stored", wid, pos, cid:msg.cid } );
 
 			// Push the new contents to everyone else in this world so they see
@@ -425,7 +452,7 @@ export class Pawn {
 				if( other === this ) continue;
 				if( other.world_id !== wid ) continue;
 				if( other.send( { op:"sector", wid, pos, cid:msg.cid,
-					data:msg.data, modified:true, push:true } ) ) sent++;
+					data:msg.data, dens:msg.dens, modified:true, push:true } ) ) sent++;
 			}
 			if( sent ) console.log( "pushed sector", x, y, z, "to", sent, "other client(s)" );
 		} catch( err ) {

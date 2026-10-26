@@ -118,8 +118,40 @@ function addGlowEdgeBox( offset, a, b, color, thickness ) {
     return offset;
 }
 
+
+// Cursor colour by what the voxel actually CONTAINS, not by which role the box
+// plays. Three states, because density made three possible:
+//
+//   red    - has mass (density > 0): solid rock, the thing you would mine
+//   amber  - partial (has a type, density <= 0): the eroded shell. Still
+//            asteroid, but the surface is drawn further in, so it reads as
+//            empty while being made of something.
+//   green  - truly void: nothing there at all.
+//
+// The distinction matters because the raycast now passes THROUGH negative
+// density, so the add-target routinely lands on a partial voxel rather than on
+// vacuum -- which looks identical until it is coloured.
+const COLOR_SOLID   = new THREE.Color( 0.8, 0.0, 0.0 );
+const COLOR_PARTIAL = new THREE.Color( 0.9, 0.65, 0.0 );
+const COLOR_EMPTY   = new THREE.Color( 0.0, 0.8, 0.0 );
+
+function voxelState( ref ) {
+	if( !ref || !ref.voxelType ) return "empty";
+	if( ref.voxelType === Voxelarium.Voxels.types[0] ) return "empty";
+	const m = ref.mass;
+	// mass 0 means "no density information" (a sector from before density
+	// existed); fall back to the type, same rule the mesher and raycast use.
+	if( typeof m === "number" && m < 0 ) return "partial";
+	return "solid";
+}
+
+function stateColor( state ) {
+	return state === "solid" ? COLOR_SOLID
+		: state === "partial" ? COLOR_PARTIAL : COLOR_EMPTY;
+}
+
 Voxelarium.selector.update = function() {
-    var color = new THREE.Color( 0.8, 0, 0 );
+    var color = stateColor( voxelState( currentRef ) );
     var unit = currentRef?currentRef.cluster.voxelUnitSize:0;
     var x = 0
     var y = 0
@@ -131,6 +163,9 @@ Voxelarium.selector.update = function() {
     const key = [
         currentRef ? `${currentRef.wx},${currentRef.wy},${currentRef.wz}` : "",
         currentAddRef ? `${currentAddRef.wx},${currentAddRef.wy},${currentAddRef.wz}` : "",
+        // State too: standing still while a voxel's density changes under the
+        // cursor must still repaint it.
+        voxelState( currentRef ), voxelState( currentAddRef ),
     ].join( "|" );
     if( key === priorKey ) return;
     priorKey = key;
@@ -145,7 +180,7 @@ Voxelarium.selector.update = function() {
             z = currentRef.wz * unit
           }else{
               //color.delete();
-              color = new THREE.Color( 0, 0.8, 0 );
+              color = stateColor( voxelState( currentAddRef ) );
               if( !currentAddRef ) continue;
               unit = currentAddRef.cluster.voxelUnitSize;
               x = currentAddRef.wx * unit

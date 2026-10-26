@@ -1,5 +1,5 @@
 import { Protocol as Protocol_ } from "sack.vfs/server-protocol";
-import { encodeVoxels, isUniform, uniformType } from "../../../src/voxelCodec.mjs";
+import { encodeVoxels, encodeDensity, isUniform, uniformType } from "../../../src/voxelCodec.mjs";
 import * as generators from "./generators/index.mjs";
 import * as worlds from "./worlds.mjs";
 
@@ -94,8 +94,14 @@ class Protocol extends Protocol_ {
 						+ "' names generator '" + world.type + "', which is not registered" );
 
 				const size = msg.size || DEFAULT_SECTOR_SIZE;
-				const voxels = gen.generate( world, msg.x | 0, msg.y | 0, msg.z | 0, size );
+				// Generators return { types, density }. A generator that only
+				// produces types still works -- density is then absent and the
+				// client derives a binary field from the types, which is the
+				// pre-density behaviour.
+				const made = gen.generate( world, msg.x | 0, msg.y | 0, msg.z | 0, size );
+				const voxels = made.types || made;
 				const data = encodeVoxels( voxels );
+				const dens = made.density ? encodeDensity( made.density ) : null;
 
 				ws.send( {
 					op    : "sector",
@@ -111,6 +117,7 @@ class Protocol extends Protocol_ {
 					empty : isUniform( data ),
 					uniform : uniformType( data ),
 					data,
+					dens,
 				} );
 			} catch( err ) {
 				console.warn( "worldgen: generateSector failed -", err.message );
@@ -142,10 +149,13 @@ class Protocol extends Protocol_ {
 						+ MAX_BATCH + " sector limit" );
 
 				const sectors = list.map( ( p ) => {
-					const voxels = gen.generate( world, p.x | 0, p.y | 0, p.z | 0, size );
+					const made = gen.generate( world, p.x | 0, p.y | 0, p.z | 0, size );
+					const voxels = made.types || made;
 					const data = encodeVoxels( voxels );
 					return { x: p.x | 0, y: p.y | 0, z: p.z | 0,
-						data, empty: isUniform( data ), uniform: uniformType( data ) };
+						data,
+						dens: made.density ? encodeDensity( made.density ) : null,
+						empty: isUniform( data ), uniform: uniformType( data ) };
 				} );
 
 				ws.send( { op: "sectors", tag: msg.tag, world: world.id ?? null,

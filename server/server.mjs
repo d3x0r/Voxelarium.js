@@ -46,7 +46,19 @@ if(0)
 
 let serverOpts;
 const server = openServer(  serverOpts = { //npmPath:"../"
-		//, resourcePath:".."
+		// resourcePath has to be set EXPLICITLY, even though "." is what the
+		// static handler would have defaulted to.
+		//
+		// openServer always installs the .jsox/.json6 route (hookJSOX), which
+		// serves a jsox file wrapped as a module -- `JSOX.parse` of the content
+		// with `export default`, so `import config from "x.jsox"` works in the
+		// browser. But that route reads serverOpts.resourcePath directly, while
+		// the static handler reads `serverOpts.resourcePath || RESOURCE_PATH ||
+		// "."`. With this unset the two disagreed: the jsox route built
+		// "undefined/<url>", its disk.read failed, and it called next() -- so
+		// the file was still served, just as raw text instead of a module, and
+		// the import failed on the client with no sign of why on the server.
+		resourcePath : ".",
 		configPath : nearPath + '/../',
 		commonPath : "common/",
 		port: myPort

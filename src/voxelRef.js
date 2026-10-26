@@ -589,7 +589,10 @@ export class VoxelRef {
 
 
 	get mass() {
-		this.sector.data.mass[this.offset];
+		// `return` was missing: this evaluated the lookup and discarded it, so
+		// ref.mass was always undefined. Nothing read it until density became
+		// meaningful, which is why it went unnoticed.
+		return this.sector.data.mass[this.offset];
 	}
 
 	static make( cluster, sector, x, y, z ) {

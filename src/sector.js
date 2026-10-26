@@ -90,7 +90,21 @@ export class Sector {
 	setCube( x, y, z, CubeValue, mass ) {
 		var offset = this.getOffset( x, y, z );
 		this.data.data[offset] = CubeValue;
-		this.data.mass[offset] = mass||1;
+		// Mass must follow the type, or deleting a block leaves it solid.
+		//
+		// `mass||1` gave EVERY setCube a mass of 1 -- including setCube(Void),
+		// which is how a delete is performed. The isosurface reads mass as the
+		// density field, so a deleted voxel kept density +1 and the surface did
+		// not move: the block vanished from the cube mesh and stayed in the
+		// smooth one.
+		//
+		// Void is -1 (vacuum), anything else defaults to +1 (full), and an
+		// explicit mass is honoured as-is so a partially mined voxel can be
+		// written directly. Note `=== undefined` rather than `||`: mass 0 and
+		// mass -0.5 are meaningful values, not "unset".
+		const isVoid = !CubeValue || CubeValue === Voxelarium.Voxels.types[0];
+		this.data.mass[offset] = isVoid ? -1
+			: ( mass === undefined ? 1 : mass );
 		if( CubeValue && CubeValue.extension )
 			this.data.otherInfos[offset] = CubeValue.extension();
 		else

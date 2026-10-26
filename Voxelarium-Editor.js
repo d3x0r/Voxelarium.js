@@ -46,6 +46,93 @@ var sceneOffset = consts.Vector3Zero;
 var skeleton;
 var head;
 
+
+	// Viewport size, from ONE source.
+	//
+	// renderer.setSize used canvas.r.width/height while the camera aspect used
+	// window.innerWidth/innerHeight. When those disagree the projection does
+	// not match the framebuffer and everything is stretched -- a distortion
+	// that is easy to misread as a modelling or camera-matrix problem.
+	let viewportLogged = null;
+	let viewportWarned = false;
+
+	// VOX_MEM=<seconds> logs V8's own accounting periodically.
+	//
+	// The process working set is not a usable number on its own: it bundles
+	// the V8 heap together with everything the native addon owns -- Dawn, the
+	// D3D12 driver, the 2048x2048 atlas surface, every GPU texture and buffer.
+	// Comparing that against a browser's devtools figure (which is the JS heap
+	// of one renderer, with its GPU memory in another process entirely) says
+	// almost nothing.
+	//
+	// The fields that answer real questions here:
+	//   heapUsed      JS objects -- the number comparable to devtools
+	//   arrayBuffers  typed-array backing stores, i.e. geometry attributes;
+	//                 this is what a mesher leak shows up in
+	//   external      native memory V8 knows it is responsible for
+	//   rss           resident set, for scale against the working set
+	//
+	// A rising heapUsed with flat arrayBuffers is object churn; the reverse is
+	// geometry. The resultedPoints leak was the first kind holding the second.
+	let memTimer = null;
+	function startMemoryLog() {
+		const secs = Number( globalThis.process?.env?.VOX_MEM );
+		if( !( secs > 0 ) || memTimer ) return;
+		const mb = ( n ) => ( n / 1048576 ).toFixed( 1 );
+		const report = () => {
+			const m = process.memoryUsage();
+			console.log( "[mem] heap", mb( m.heapUsed ) + "/" + mb( m.heapTotal ),
+				"| arrayBuffers", mb( m.arrayBuffers ),
+				"| external", mb( m.external ),
+				"| rss", mb( m.rss ), "MB" );
+		};
+		report();
+		memTimer = setInterval( report, secs * 1000 );
+		// Do not hold the process open just to report on it.
+		memTimer.unref?.();
+		console.log( "[mem] logging every", secs + "s" );
+	}
+	// Set when the canvas is created in init(); viewportSize() runs both before
+	// and after that, and `canvas` itself is a local in there.
+	var activeCanvas = null;
+	function viewportSize() {
+		const canvas = activeCanvas;
+		const usingCanvas = canvas && "r" in canvas && canvas.r.width && canvas.r.height;
+		const v = usingCanvas
+			? { w: canvas.r.width, h: canvas.r.height }
+			: { w: window.innerWidth, h: window.innerHeight };
+		// NEVER return a zero dimension.
+		//
+		// The camera's aspect is w/h, and 0/0 is NaN -- which propagates
+		// through the projection matrix and sends every vertex to NaN, so
+		// NOTHING rasterises. The window reports 0x0 in a browser that has not
+		// laid out yet, and the canvas branch is skipped before init() sets
+		// activeCanvas, so this is reachable on an ordinary first frame.
+		//
+		// A wrong-but-finite size merely looks stretched until the real size
+		// arrives and the projection is re-derived; a NaN one renders a blank
+		// screen with no error anywhere, which is far harder to read.
+		if( !( v.w > 0 ) || !( v.h > 0 ) ) {
+			if( !viewportWarned ) {
+				viewportWarned = true;
+				console.warn( "viewport: no usable size yet (canvas",
+					canvas && "r" in canvas ? canvas.r.width + "x" + canvas.r.height : "none",
+					"| window", window.innerWidth + "x" + window.innerHeight,
+					") - using 1024x768 until a real one arrives" );
+			}
+			v.w = 1024; v.h = 768;
+		}
+		const sig = v.w + "x" + v.h + ( usingCanvas ? "c" : "w" );
+		if( viewportLogged !== sig ) {
+			viewportLogged = sig;
+			console.log( "viewport:", v.w + "x" + v.h,
+				"aspect", ( v.w / v.h ).toFixed( 3 ),
+				usingCanvas ? "(canvas)" : "(window)",
+				"| window reports", window.innerWidth + "x" + window.innerHeight );
+		}
+		return v;
+	}
+
 	var tests = [];
 	var clusters = [];
 
@@ -168,8 +255,8 @@ var status_line;
 	//	light = new THREE.PointLight( 0xffFFFF, 1, 10000 );
 	//	light.position.set( 0, 0, 1000 );
   //		scene.add( light );
-		camera = Voxelarium.camera = new THREE.PerspectiveCamera( 90, window.innerWidth / window.innerHeight, 0.001, 10000 );
-		myPerspective( Voxelarium.camera.projectionMatrix, 90, window.innerWidth / window.innerHeight, 0.01, 10000 );
+		camera = Voxelarium.camera = new THREE.PerspectiveCamera( 90, viewportSize().w / viewportSize().h, 0.001, 10000 );
+		myPerspective( Voxelarium.camera.projectionMatrix, 90, viewportSize().w / viewportSize().h, 0.01, 10000 );
 
 		Voxelarium.controls.orbit = new oControls(Voxelarium.camera);
 		Voxelarium.controls.natural = new nControls(Voxelarium.camera);
@@ -180,6 +267,7 @@ var status_line;
 
 //			renderer = new THREE.WebGLRenderer();
 			const canvas = document.createElement( "canvas" );
+			activeCanvas = canvas;     // so viewportSize() can see it
 			console.log( "dom element created:", canvas, canvas.addEventListener );
 
 			// Adapter and device FIRST, so they can be handed to the renderer.
@@ -200,7 +288,7 @@ var status_line;
 
 			renderer = new THREE.WebGPURenderer( { canvas
 						, device
-						, alpha:!canvas.r
+						, alpha:true//!canvas.r
 						//, antialias:true
 					});
 			// Tone mapping: roll the highlights off instead of clipping them.
@@ -231,12 +319,19 @@ var status_line;
 				linear:  THREE.LinearToneMapping,
 				none:    THREE.NoToneMapping,
 			};
-			const wanted = globalThis.process?.env?.VOX_TONEMAP || "neutral";
-			renderer.toneMapping = toneMaps[ wanted ] ?? THREE.NeutralToneMapping;
+			// Defaults are ACES at 0.5, not neutral at 1.0.
+			//
+			// Chosen by eye against this scene rather than as a general
+			// preference: neutral at full exposure washes out, and the filmic
+			// curve with the headroom of a lower exposure keeps the neon edges
+			// and the ore vivid. Space is mostly black anyway, so there is no
+			// midtone detail being crushed.
+			const wanted = globalThis.process?.env?.VOX_TONEMAP || "aces";
+			renderer.toneMapping = toneMaps[ wanted ] ?? THREE.ACESFilmicToneMapping;
 			renderer.toneMappingExposure =
-				Number( globalThis.process?.env?.VOX_EXPOSURE ) || 1.0;
+				Number( globalThis.process?.env?.VOX_EXPOSURE ) || 0.5;
 			if( !( wanted in toneMaps ) )
-				console.warn( "VOX_TONEMAP=" + wanted + " unknown; using neutral."
+				console.warn( "VOX_TONEMAP=" + wanted + " unknown; using aces."
 					+ " expected " + Object.keys( toneMaps ).join( " | " ) );
 			console.log( "tone mapping:", wanted,
 				"exposure", renderer.toneMappingExposure );
@@ -255,7 +350,37 @@ var status_line;
 				//renderer.setSize( window.innerWidth, window.innerHeight );
 				//console.log( "Setting clear color.." );
 				console.log( new Date(), "awaited render init..." );
-				renderer.setClearColor( 0, 0.2 );
+				// 0.2, and it is NOT a transparency setting -- it is counted
+				// more than once.
+				//
+				// glow.renderer.js composes `backgroundPass.add( worldPass )
+				// .add( bloomColor )`, and each pass() renders into its own
+				// target cleared with THIS colour. So the clear contributes
+				// once per pass and the results are summed: 0.2 + 0.2 + 0 lands
+				// near 0.4, while 1.0 sums to 2.0, saturates the output alpha
+				// and swamps the geometry added into the same pixels -- the
+				// window goes solid and nothing shows.
+				//
+				// Raising it to 1 to "stop the background being see-through" is
+				// therefore wrong twice over: the see-through is the sum of the
+				// per-pass clears, not this number, and making it opaque loses
+				// the scene. The principled fix is for the background pass to
+				// clear opaque and the additive passes to clear at alpha 0, so
+				// the total is exactly 1 -- but that needs per-pass clear
+				// control rather than one renderer-wide value.
+				const clearAlpha = globalThis.process?.env?.VOX_CLEAR_ALPHA === undefined
+					? 0.2
+					: Number( globalThis.process.env.VOX_CLEAR_ALPHA );
+				// VOX_CLEAR_COLOR is a diagnostic as much as a setting: against
+				// a black clear, "the scene is dark or empty" and "nothing is
+				// being presented" look identical. A distinctive colour tells
+				// them apart in one run.
+				const clearColor = globalThis.process?.env?.VOX_CLEAR_COLOR
+					? Number( globalThis.process.env.VOX_CLEAR_COLOR )
+					: 0x000000;
+				renderer.setClearColor( clearColor, clearAlpha );
+				console.log( "[render] clear", "#" + clearColor.toString( 16 ).padStart( 6, "0" ),
+					"alpha", clearAlpha );
 				if( Voxelarium.Settings.use_basic_material ) {
 					renderer.autoClear = false;
 					renderer.autoClearColor = false;
@@ -265,6 +390,22 @@ var status_line;
 				//renderer.setClearAlpha( 0 );
 				if( "r" in canvas) renderer.setSize( canvas.r.width, canvas.r.height );
 				else renderer.setSize( window.innerWidth, window.innerHeight );
+
+				// Re-derive the projection from the size the renderer actually
+				// took. The camera is built before this canvas exists, so it
+				// was created against window.innerWidth/innerHeight -- which
+				// the document shim reports as a default 1024x768 regardless of
+				// the real window. The framebuffer then came from canvas.r and
+				// the two disagreed, stretching everything on screen.
+				{
+					const v = viewportSize();
+					Voxelarium.camera.aspect = v.w / v.h;
+					Voxelarium.camera.updateProjectionMatrix?.();
+					myPerspective( Voxelarium.camera.projectionMatrix, 90,
+						v.w / v.h, 0.01, 10000 );
+					console.log( "projection set to", v.w + "x" + v.h,
+						"aspect", ( v.w / v.h ).toFixed( 3 ) );
+				}
 				//console.log( "size/", canvas.r.width, canvas.r.height, window.innerWidth, window.innerHeight );
 			} );
 			if( renderer.domElement ) {
@@ -292,8 +433,10 @@ var status_line;
 
 			
 			window.addEventListener( "resize", ()=>{
-				myPerspective( Voxelarium.camera.projectionMatrix, 90, window.innerWidth / window.innerHeight, 0.01, 10000 );
-				renderer.setSize( window.innerWidth, window.innerHeight ) 
+				const v = viewportSize();
+				myPerspective( Voxelarium.camera.projectionMatrix, 90, v.w / v.h, 0.01, 10000 );
+				Voxelarium.camera.aspect = v.w / v.h;
+				renderer.setSize( v.w, v.h );
 			} );
 
 
@@ -376,17 +519,73 @@ var status_line;
 			// rather than following you around. Between them the ambient only
 			// has to lift the shadowed side off black, hence 0.35 rather than
 			// the 1.0 wash it was.
-			scene2.add( new THREE.HemisphereLight( 0x99aacc, 0x665544, 0.6 ) );
-
-			// 0.8 was chosen while every face was normalled +Z, so it was tuned
-			// against a world that could not actually shade. With real normals
-			// it reads as a blown-out noon; 0.45 leaves the top clearly the
-			// brightest face without flattening it to white.
-			const worldSun = new THREE.DirectionalLight( 0xfff4e0, 0.45 );
-			worldSun.position.set( 0.4, 1, 0.25 );    // direction only; magnitude is ignored
+			// SOLAR INTENSITY is a property of where you are, not a constant.
+			//
+			// Irradiance falls off with the square of the distance to the star,
+			// so the rings of Saturn get roughly a hundredth of what the inner
+			// belt gets. That makes the sun the natural place to express "where
+			// in the system is this", and it wants to be a variable rather than
+			// a tuned constant -- hence Voxelarium.sun, which can be moved at
+			// runtime, with VOX_SUN to set it at launch.
+			//
+			// It is a DirectionalLight because a star is effectively at
+			// infinity: parallel rays, no falloff across the scene. Distance to
+			// the star scales its INTENSITY; it does not dim objects that are
+			// further from the camera.
+			const sunIntensity = Number( globalThis.process?.env?.VOX_SUN ) || 2.0;
+			const worldSun = new THREE.DirectionalLight( 0xfff4e0, sunIntensity );
 			scene2.add( worldSun );
+			Voxelarium.sun = worldSun;
 
-			scene2.add( new THREE.AmbientLight( 0xffffff, 0.35 ) );
+			// AIM IT OFF-AXIS.
+			//
+			// It was at (0.4, 1, 0.25) -- within about 20 degrees of straight
+			// down, so it lit tops and left every vertical face in the same
+			// shade. A light low and to one side is what gives a surface a lit
+			// side, a dark side and a terminator between them, which is what
+			// makes the shape readable at all.
+			//
+			// Azimuth is degrees around Y from +Z, elevation is degrees above
+			// the horizon. 40/30 is the default: enough height to light upward
+			// faces, low enough to rake across the verticals.
+			Voxelarium.sunAzimuth   = Number( globalThis.process?.env?.VOX_SUN_AZ ) || 40;
+			Voxelarium.sunElevation = Number( globalThis.process?.env?.VOX_SUN_EL ) || 30;
+
+			// A DAY is just the azimuth advancing. VOX_DAY is its length in
+			// seconds (0 = a fixed sun). It only moves the direction, so there
+			// is no cost beyond setting a vector per frame.
+			//
+			// This does not fix a dark side -- it moves it, which is the point:
+			// anything parked in shadow eventually comes into the light.
+			Voxelarium.sunDayLength = Number( globalThis.process?.env?.VOX_DAY ) || 0;
+
+			Voxelarium.aimSun = function( az = Voxelarium.sunAzimuth,
+			                              el = Voxelarium.sunElevation ) {
+				Voxelarium.sunAzimuth = az;
+				Voxelarium.sunElevation = el;
+				const a = az * Math.PI / 180, e = el * Math.PI / 180;
+				const ce = Math.cos( e );
+				// position is a DIRECTION for a DirectionalLight (it points at
+				// its target, the origin), so magnitude does not matter.
+				worldSun.position.set( ce * Math.sin( a ), Math.sin( e ), ce * Math.cos( a ) );
+			};
+			Voxelarium.aimSun();
+
+			// Ambient and hemisphere are FILL, and in space there is very little
+			// of it -- no atmosphere to scatter, no ground bounce. They were
+			// carrying most of the scene (0.6 + 0.35 against a 0.45 sun), which
+			// is what made everything read flat and washed out: fill light has
+			// no direction, so it cannot shade. Dropping them and letting the
+			// sun dominate is both more correct here and more vivid.
+			//
+			// Not zero: unlit faces in a vacuum go absolutely black, and some
+			// starlight/planetshine fill keeps the far side readable.
+			const fill = Number( globalThis.process?.env?.VOX_FILL ) || 0.12;
+			scene2.add( new THREE.HemisphereLight( 0x99aacc, 0x665544, fill ) );
+			scene2.add( new THREE.AmbientLight( 0xffffff, fill * 0.5 ) );
+			console.log( "[light] sun", sunIntensity, "fill", fill,
+				"az", Voxelarium.sunAzimuth, "el", Voxelarium.sunElevation,
+				"day", Voxelarium.sunDayLength || "fixed" );
 
 /*
 			const sun2 = new THREE.PointLight( 0xffffff, 1, 100.0 );
@@ -490,6 +689,7 @@ var status_line;
 			camera.matrixAutoUpdate = false;
 		}
 		console.log( '... going to init....' );
+		startMemoryLog();
 		initVoxelarium();
 
 		//
@@ -600,6 +800,12 @@ function animate() {
 
 	delta = (now - start)/1000;
 	start = now;
+
+	// Advance the day. Azimuth only -- a real sun's elevation varies with
+	// latitude and season, neither of which exists here yet.
+	if( Voxelarium.sunDayLength > 0 && Voxelarium.aimSun )
+		Voxelarium.aimSun(
+			( Voxelarium.sunAzimuth + delta * 360 / Voxelarium.sunDayLength ) % 360 );
 
 	/*
 	scene.traverse( o => { o.frustumCulled = false; } );

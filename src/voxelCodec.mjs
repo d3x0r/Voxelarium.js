@@ -168,6 +168,46 @@ export function decodeVoxels( bytes, into ) {
 	return result;
 }
 
+// ---- density plane -------------------------------------------------------
+//
+// Density is a signed field over [-1,+1] carried ALONGSIDE the type payload,
+// not inside it, so sectors stored before density existed stay readable.
+//
+// Quantised to a byte: 256 steps across the range is far finer than the eye
+// can resolve on a surface, and it keeps whole untouched regions identical
+// (every vacuum voxel is the same byte, every full voxel is the same byte), so
+// the same palette+RLE that compresses types compresses this to a handful of
+// bytes for the common cases.
+//
+// 0 maps to -1 and 255 maps to +1, which puts the zero crossing between 127
+// and 128. Nothing lands exactly on 0.0, which suits a field whose zero is a
+// surface rather than a value.
+
+export function quantizeDensity( d ) {
+	const v = Math.round( ( d + 1 ) * 127.5 );
+	return v < 0 ? 0 : v > 255 ? 255 : v;
+}
+
+export function dequantizeDensity( q ) {
+	return q / 127.5 - 1;
+}
+
+// `density` is any array-like of floats in [-1,+1]. Returns Uint8Array.
+export function encodeDensity( density ) {
+	const q = new Uint16Array( density.length );
+	for( let n = 0; n < density.length; n++ ) q[ n ] = quantizeDensity( density[ n ] );
+	return encodeVoxels( q );
+}
+
+// Fills `into` (array-like) with floats in [-1,+1], or returns a Float32Array.
+export function decodeDensity( bytes, into ) {
+	const q = decodeVoxels( bytes );
+	const out = into || new Float32Array( q.length );
+	const n = Math.min( q.length, out.length );
+	for( let i = 0; i < n; i++ ) out[ i ] = dequantizeDensity( q[ i ] );
+	return out;
+}
+
 // True when every voxel is the same type -- the cheap test for "this sector is
 // empty", which lets callers skip storing and meshing it entirely.
 export function isUniform( bytes ) {

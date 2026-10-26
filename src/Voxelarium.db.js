@@ -17,7 +17,8 @@ const sack = await( await import( "@d3x0r/sack-gui" ).then( (module)=>{
 const WS = ( sack )?sack.WebSocket.Client : WebSocket;
 
 import {JSOX} from "jsox"
-import {encodeVoxels, decodeVoxels} from "./voxelCodec.mjs"
+import {encodeVoxels, decodeVoxels, encodeDensity, decodeDensity} from "./voxelCodec.mjs"
+import {meshSector, isoMaterial} from "./meshers/sectorIsosurface.js"
 
 // Sector voxels live as TYPE OBJECTS in sector.data.data, but travel as global
 // type indices. These two convert between them.
@@ -40,11 +41,11 @@ function hookTypeArrivals() {
 	deferredHooked = true;
 	// voxels.js fires this on every Voxels.add(), i.e. once per type loaded.
 	Voxelarium.Voxels.on( "new", () => {
-		for( const [ sector, bytes ] of [ ...deferredSectors ] ) {
+		for( const [ sector, held ] of [ ...deferredSectors ] ) {
 			deferredSectors.delete( sector );
 			// Re-defers itself if types are STILL missing, so this converges
 			// rather than spinning.
-			bytesToSector( sector, bytes );
+			bytesToSector( sector, held.bytes, held.dens );
 		}
 		// Player markers wait on voxel type 200 the same way.
 		for( const [ id, msg ] of [ ...pendingPlayers ] ) {
@@ -81,11 +82,117 @@ function attachSectorMesh( sector ) {
 	pushStats.meshed++;
 }
 
+// Voxelarium.Settings.smooth_mesh (VOX_SMOOTH=1) meshes sectors as an
+// isosurface instead of cubes.
+//
+// Both meshes are built; the cube one is just hidden, so switching is a
+// visibility flip and the two can be compared directly. They should occupy the
+// same planes -- a solid region bounded by void produces identical bounds under
+// either, which is the check that the sample-origin convention is right.
+//
+// Read LAZILY, not into a module const. Settings is assigned in the body of
+// Voxelarium.js, and an imported module is fully evaluated before the importing
+// module's body runs -- so at the top level of this file Voxelarium.Settings
+// does not exist yet. The env fallback keeps it working if this module is ever
+// used without that assignment having happened.
+function smoothMesh() {
+	return Voxelarium.Settings?.smooth_mesh
+		?? ( globalThis.process?.env?.VOX_SMOOTH === "1" );
+}
+
+function attachSmoothMesh( sector ) {
+	const parent = sector.cluster?.THREE_solid;
+	if( !parent ) return;
+	try {
+		const geometry = meshSector( sector );
+
+		// Replace rather than accumulate: a sector re-meshes on every edit and
+		// every neighbour arrival, and the old geometry holds GPU buffers.
+		if( sector.THREE_smooth ) {
+			parent.remove( sector.THREE_smooth );
+			sector.THREE_smooth.geometry?.dispose?.();
+			sector.THREE_smooth = null;
+		}
+		if( !geometry ) return;            // wholly void sector: no surface
+
+		sector.THREE_smooth = new THREE.Mesh( geometry,
+			isoMaterial( sector.cluster.voxelUnitSize ) );
+		sector.THREE_smooth.frustumCulled = false;
+		parent.add( sector.THREE_smooth );
+
+		// Hide the cube version rather than skip building it, so VOX_SMOOTH can
+		// be compared against the original without a restart.
+		if( sector.THREE_solid ) sector.THREE_solid.visible = false;
+	} catch( err ) {
+		console.log( "isosurface failed for sector",
+			sector.pos.x+","+sector.pos.y+","+sector.pos.z, "-", err.message );
+	}
+}
+
 // Rebuild a sector's mesh. Flag_Render_Dirty alone does nothing -- meshing in
 // this engine is imperative (MakeSectorRenderingData is called at startup and
 // on each edit, and nowhere else), so whoever changes voxels must also ask for
 // the rebuild. This is the sequence Sector.decode() uses for a wholesale
 // replace, face culling included.
+// Coalesce remesh requests that arrive in a burst.
+//
+// Voxel textures stream in one at a time, and each arrival used to remesh every
+// sector that was waiting on it -- and remeshSector rebuilds the sector AND all
+// its neighbours. With ~250 textures against dozens of streamed sectors that is
+// thousands of full rebuilds, all for the same end state.
+//
+// So queue instead: the first request starts a short timer, later ones join the
+// same batch, and nothing is rebuilt until the arrivals go quiet. A sector
+// requested twenty times is rebuilt once. The delay is short enough to be
+// invisible and long enough to swallow a burst.
+//
+// Deliberately NOT a frame-tick flush: arrivals can straddle frames, and the
+// point is to wait for quiet rather than to spread the same work out.
+const REMESH_QUIET_MS = 150;
+const remeshQueue = new Set();
+let remeshTimer = null;
+function remeshSectorSoon( sector ) {
+	if( !sector ) return;
+	remeshQueue.add( sector );
+	if( remeshTimer ) clearTimeout( remeshTimer );
+	remeshTimer = setTimeout( flushRemeshQueue, REMESH_QUIET_MS );
+}
+
+// Rebuild on a TIME BUDGET, not all at once.
+//
+// Coalescing stopped the repeated work, but the batch was still rebuilt in a
+// single callback -- and a sector rebuild means the sector plus its neighbours,
+// so a batch of thirty blocks the main thread for seconds. That is what shows
+// up as the sun jumping in steps and input not responding until streaming
+// settles: the renderer simply is not getting a turn.
+//
+// So drain a few milliseconds' worth per pass and reschedule. The total work is
+// the same, the wall-clock to finish is slightly longer, and the frame in
+// between actually renders.
+const REMESH_BUDGET_MS = 8;
+function flushRemeshQueue() {
+	remeshTimer = null;
+	if( !remeshQueue.size ) return;
+	const started = performance.now();
+	let done = 0;
+	for( const s of remeshQueue ) {
+		remeshQueue.delete( s );
+		remeshSector( s );
+		done++;
+		if( performance.now() - started >= REMESH_BUDGET_MS ) break;
+	}
+	if( remeshQueue.size ) {
+		// More to do: come back after a frame rather than continuing to hold
+		// the thread.
+		remeshTimer = setTimeout( flushRemeshQueue, 0 );
+		if( remeshLogged < 8 ) {
+			remeshLogged++;
+			console.log( "[remesh] did", done, "sector(s),", remeshQueue.size, "queued" );
+		}
+	}
+}
+let remeshLogged = 0;
+
 function remeshSector( sector ) {
 	try {
 		const mesher = sector.cluster?.mesher;
@@ -107,6 +214,7 @@ function remeshSector( sector ) {
 		mesher.SectorUpdateFaceCulling( sector, true );
 		mesher.MakeSectorRenderingData( sector );
 		attachSectorMesh( sector );
+		if( smoothMesh() ) attachSmoothMesh( sector );
 
 		// Neighbours too: whether a face is drawn depends on what is adjacent,
 		// so changing this sector changes which faces its neighbours show.
@@ -123,6 +231,7 @@ function remeshSector( sector ) {
 			mesher.SectorUpdateFaceCulling( near, true );
 			mesher.MakeSectorRenderingData( near );
 			attachSectorMesh( near );
+			if( smoothMesh() ) attachSmoothMesh( near );
 		}
 	} catch( err ) {
 		console.log( "remesh failed:", err.message );
@@ -180,6 +289,21 @@ const PLAYER_SAMPLE_HISTORY = 8;
 
 const otherPlayers = new Map();      // id -> { mesh, geometry }
 
+// Offset from the SERVER's clock to ours, estimated once for the connection
+// rather than once per player.
+//
+// Every presence message carries `st`, stamped by the server as it builds the
+// message (see Pawn.presence). So all positions, from every player, are
+// already expressed on one clock -- we only have to map that clock onto this
+// machine's. Estimating per sender, as this used to, meant two remote players
+// were each on their own timeline and could not be played back consistently
+// against one another.
+//
+// The estimate is the SMALLEST (arrival - st) seen: the message that spent the
+// least time in transit is the one least contaminated by queueing, which makes
+// min a better estimator than an average. It only ever tightens.
+const serverClock = { offset: null };
+
 // Last position/facing broadcast, so a stationary camera does not emit a
 // message every tick. See Db.animate().
 const lastSent = { x:0, y:0, z:0, X:0, Y:0, Z:0 };
@@ -228,18 +352,12 @@ function playerMarker( id ) {
 	mesh.matrixAutoUpdate = false;
 	scene.add( mesh );
 
-	// `samples` is a short history of timestamped positions; tickPlayers()
-	// plays it back on a delay, interpolating linearly between the two that
-	// bracket the render time.
-	//
-	// `clockOffset` maps the sender's clock onto ours. The two machines are not
-	// synchronised, so it is estimated as the smallest (arrival - sent) seen so
-	// far: the sample that took the least time in transit is the one least
-	// contaminated by queueing, which makes min a better estimator than an
-	// average here.
+	// `samples` is a short history of positions stamped on the SERVER's clock;
+	// tickPlayers() plays it back on a delay, interpolating linearly between
+	// the two that bracket the render time. Mapping that clock onto ours is
+	// serverClock's job, once for the connection rather than once per player.
 	marker = { mesh, geometry,
 		samples: [],
-		clockOffset: null,
 		cur: { x:0, y:0, z:0, fx:0, fy:0, fz:-1 },
 		placed: false };
 	otherPlayers.set( id, marker );
@@ -263,13 +381,24 @@ function updatePlayer( msg ) {
 	if( !msg.pos ) return;
 
 	const now = Date.now();
-	// announce() has no timestamp -- it reports a stored position, not a move.
-	// Treat it as "now" so it still seeds the buffer.
-	const sent = msg.t || now;
 
-	const offset = now - sent;
-	if( marker.clockOffset === null || offset < marker.clockOffset )
-		marker.clockOffset = offset;
+	// Order on the SERVER's clock (`st`), not the sender's (`t`).
+	//
+	// `t` is the actor's own clock and is not comparable between players;
+	// using it meant each marker carried its own offset estimate and two
+	// remote players could not be placed consistently in time. `st` is one
+	// reference for everyone, so a single offset serves them all.
+	//
+	// A server that sends no `st` (or announce(), which reports a stored
+	// position rather than a move) falls back to arrival time, which is what
+	// this did in effect before -- `t` was never forwarded, so `msg.t` was
+	// always undefined and the offset was always 0.
+	const sent = msg.st ?? now;
+	if( msg.st !== undefined ) {
+		const offset = now - msg.st;
+		if( serverClock.offset === null || offset < serverClock.offset )
+			serverClock.offset = offset;
+	}
 
 	const last = marker.samples[ marker.samples.length - 1 ];
 	marker.samples.push( {
@@ -337,8 +466,10 @@ function tickPlayerMarkers( delta ) {
 		if( !marker.placed || marker.samples.length === 0 ) continue;
 
 		// The moment we are drawing: PLAYER_INTERP_DELAY in the past, expressed
-		// on the sender's clock so it can be compared with sample timestamps.
-		const renderT = now - ( marker.clockOffset || 0 ) - PLAYER_INTERP_DELAY;
+		// on the SERVER's clock so it can be compared with sample timestamps.
+		// One offset for the connection, so every marker is played back against
+		// the same timeline -- see serverClock.
+		const renderT = now - ( serverClock.offset || 0 ) - PLAYER_INTERP_DELAY;
 
 		const s = marker.samples;
 		let a = null, b = null;
@@ -434,7 +565,7 @@ function sectorToBytes( sector ) {
 	return encodeVoxels( idx );
 }
 
-function bytesToSector( sector, bytes ) {
+function bytesToSector( sector, bytes, densBytes ) {
 	const d = sector?.data?.data;
 	if( !d ) { console.log( "sector arrived before its storage was allocated" ); return false; }
 	const idx = decodeVoxels( bytes );
@@ -476,7 +607,9 @@ function bytesToSector( sector, bytes ) {
 		awaitingTexture.add( t );
 		t.on( "load", () => {
 			awaitingTexture.delete( t );
-			remeshSector( sector );
+			// Queued, not immediate: textures land in a burst and many sectors
+			// want the same one.
+			remeshSectorSoon( sector );
 		} );
 	}
 	if( untextured.size )
@@ -497,7 +630,7 @@ function bytesToSector( sector, bytes ) {
 					.map( ( [ t, c ] ) => t + " x" + c ).join( ", " ),
 				"- holding for retry, saving disabled for this sector" );
 		sector.unresolvedTypes = true;
-		deferredSectors.set( sector, bytes );
+		deferredSectors.set( sector, { bytes, dens: densBytes } );
 		hookTypeArrivals();
 	} else if( sector.unresolvedTypes ) {
 		sector.unresolvedTypes = false;
@@ -515,6 +648,27 @@ function bytesToSector( sector, bytes ) {
 	// This is the same sequence Sector.decode() uses after replacing data
 	// wholesale, face culling included -- culling is not recomputed per frame,
 	// it is recomputed by whoever replaces the voxels.
+	// Signed density into data.mass, which is the field the isosurface meshes.
+	// Without it every voxel reads as a full +1 and the surface can only land
+	// on cell boundaries -- a correct isosurface over a binary field still
+	// produces block planes.
+	if( densBytes ) {
+		try { decodeDensity( densBytes, sector.data.mass ); }
+		catch( err ) { console.log( "density decode failed:", err.message ); }
+	} else {
+		// No density in the payload (a sector stored before density existed):
+		// DERIVE it from the types rather than leaving whatever was there.
+		//
+		// Leaving it stale is not neutral. These sectors are decoded over a
+		// placeholder fill that set mass to 1 everywhere, so voxels that
+		// decode to Void would keep mass +1 -- and buildField trusts the sign
+		// over the type, so the sector reads as entirely solid, has no zero
+		// crossing anywhere, and meshes to nothing at all.
+		const mass = sector.data.mass;
+		for( let i = 0; i < n; i++ )
+			mass[ i ] = ( d[ i ] && d[ i ] !== types[ 0 ] ) ? 1 : -1;
+	}
+
 	remeshSector( sector );
 	return true;
 }
@@ -724,7 +878,7 @@ class Db  {
 			// knows the space is accounted for, but there is nothing to unpack
 			// and nothing to mesh.
 			if( msg.empty ) return;
-			bytesToSector( sector, msg.data );
+			bytesToSector( sector, msg.data, msg.dens );
 		},
 
 		loadSector( into ) {
@@ -757,7 +911,7 @@ class Db  {
 						: ( (msg.empty?"empty":(msg.data?.length+"B")) + (msg.modified?" stored":" generated") ) );
 				// `empty` means a uniform sector -- nothing to unpack, and the
 				// mesher has nothing to do with it either.
-				if( msg.data && !msg.empty ) bytesToSector( into, msg.data );
+				if( msg.data && !msg.empty ) bytesToSector( into, msg.data, msg.dens );
 				return into;
 			}).catch( (err)=>{
 				console.log( "sector", pos.x+","+pos.y+","+pos.z,
@@ -943,6 +1097,14 @@ const db = new Db();
 
 Voxelarium.db = db;
 
+// One entry point for "this sector's voxels changed". Exposed because the edit
+// path (three.js/gameMouse.js) used to inline its own sequence --
+// SectorUpdateFaceCulling then MakeSectorRenderingData -- which had two
+// problems: it crashed on a sector whose FaceCulling had never been allocated
+// (culling is initialised inside MakeSectorRenderingData, i.e. after), and it
+// knew nothing about the isosurface, so edits never rebuilt the smooth mesh.
+Voxelarium.remeshSector = remeshSector;
+
 export {db};
 
 
@@ -1105,7 +1267,10 @@ db.animate = function() {
         everSent = true;
         lastSent.x = o.x; lastSent.y = o.y; lastSent.z = o.z;
         lastSent.X = fwd.x; lastSent.Y = fwd.y; lastSent.Z = fwd.z;
-        db.websocket.send( { op:"move",
+        // `t` is this machine's clock: when the move was made. The server
+        // keeps it as sent and adds its own `st` when it forwards -- see the
+        // synchronisation convention on Pawn.presence.
+        db.websocket.send( { op:"move", t:Date.now(),
             pos:{ x:o.x, y:o.y, z:o.z },
             rot:{ x:fwd.x, y:fwd.y, z:fwd.z } } );
     }

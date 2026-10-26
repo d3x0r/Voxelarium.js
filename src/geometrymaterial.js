@@ -103,13 +103,18 @@ Voxelarium.GeometryShader = function ( options = {} ) {
             m.opacityNode = one;
             return;
         }
-        // .bgr, not .rgb: the atlas is a sack.Image surface, and sack/PSI stores
-        // pixels BGRA in native order. The DataTexture wrapping it is declared
-        // RGBAFormat because three has no BGRA data format, so red and blue
-        // arrive transposed. Swizzling at the sample site costs nothing on the
-        // GPU -- the alternative is byte-swapping every blit on the CPU.
-        // Alpha is unaffected: it is index 3 in both orders.
-        const branchRGB = select( useTex, atlasNode.bgr, select( isFlat, flatRGB, modulousRGB ) );
+        // .rgb, no swizzle.
+        //
+        // This used to read .bgr: a sack.Image surface stored pixels in native
+        // order, which on Windows is BGRA, while the DataTexture wrapping it is
+        // declared RGBAFormat (three has no BGRA data format), so red and blue
+        // arrived transposed. That compensation was correct only on Windows --
+        // an _OPENGL_DRIVER build decoded RGB and this swizzle inverted it.
+        //
+        // sack-gui now sets bGLColorMode to GL mode before every image load, so
+        // the decoders produce RGB on every platform and there is nothing left
+        // to compensate for. Alpha was never affected: it is index 3 either way.
+        const branchRGB = select( useTex, atlasNode.rgb, select( isFlat, flatRGB, modulousRGB ) );
         const branchA   = select( useTex, atlasNode.a,   select( isFlat, one,     modulousAlpha ) );
 
         m.colorNode   = select( edgeOnlyMode, edgeOnlyRGB, branchRGB );

@@ -29,7 +29,19 @@ function colorByte( value ) {
 
 export function GridGeometryBuffer( options = {} ) {
     var buffer = {};
-    const edgeColorOrder = options.edgeColorOrder || "bgr";
+    // RGB by default, matching the EdgeColor the voxel type configures.
+    //
+    // This used to default to "bgr", which transposed c.x and c.z when packing
+    // in_Color -- so BlackRock's configured blue EdgeColor (101,126,229) came
+    // out orange (229,126,101) on world cubes, while the inventory and the
+    // player markers looked right because they pass "rgb" explicitly, and the
+    // isosurface looked right because it writes EdgeColor straight through.
+    //
+    // It was a local patch for a symptom, not a format: in_FaceColor is packed
+    // fc.x/y/z just below with no swap, so face colour and edge colour
+    // disagreed inside one function. The option is kept so a caller can still
+    // ask for the old order, but nothing in the tree does.
+    const edgeColorOrder = options.edgeColorOrder || "rgb";
      buffer.geometry = new THREE.BufferGeometry();
 
      buffer.geometry.uniforms = {
@@ -66,6 +78,22 @@ export function GridGeometryBuffer( options = {} ) {
     buffer.clear = function() {
         this.used = 0;
         this.usedFaces = 0;
+        // resultedPoints MUST be dropped too.
+        //
+        // addPoint pushes one object per vertex, each holding subarray views
+        // into position/normal. Resetting only the counters left that list
+        // growing across every rebuild, so a sector remeshed 50 times retained
+        // 50 times its vertices -- and expand() walks the whole list to re-point
+        // those views, so it got linearly slower as well. Streaming made this
+        // fatal rather than merely wasteful: with sectors arriving and textures
+        // landing, a client reached a 4GB heap and died in about 20 seconds,
+        // having rendered one frame.
+        //
+        // Dropping them is safe: the points describe the build that is being
+        // thrown away. A caller still holding one keeps its own object; it is
+        // simply no longer updated when the buffers move, which is correct for
+        // a vertex that no longer exists.
+        this.resultedPoints.length = 0;
     }
 
     // WebGPU vertex formats don't allow Uint8x1, Int8x3, Uint16x3, etc.

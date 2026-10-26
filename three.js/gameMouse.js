@@ -60,7 +60,9 @@ function controls( object, domElement ) {
 	this.currentAddType = null;//Voxelarium.Voxels.types[2];
 	this.setDOM = (dom)=>{
 		scope.domElement = dom;
-		
+		// Move the listeners with it; otherwise they stay on the old element,
+		// which is the failure the add/remove-on-enable scheme could not see.
+		bindTo( dom );
 	}
 	var mouseButtonCount = 0;
 	var mouseScrollX = 0;
@@ -151,9 +153,11 @@ function controls( object, domElement ) {
 									var ref = Voxelarium.selector.currentAddVoxel;
 									if( ref && ref.sector ){
 											ref.sector.setCube( ref.x, ref.y, ref.z, scope.currentAddType )
-											ref.cluster.mesher.SectorUpdateFaceCulling( ref.sector, true )
-											//basicMesher.SectorUpdateFaceCulling_Partial( cluster, sector, Voxelarium.FACEDRAW_Operations.ALL, true )
-											ref.cluster.mesher.MakeSectorRenderingData( ref.sector );
+											// One call: inits face culling if the sector has
+											// never been meshed, rebuilds the cube mesh AND the
+											// isosurface, attaches scene nodes, and re-meshes
+											// neighbours whose faces this change affects.
+											Voxelarium.remeshSector( ref.sector );
 											Voxelarium.db.world.storeSector( ref.sector );
 									}
 
@@ -162,9 +166,7 @@ function controls( object, domElement ) {
 									var ref = Voxelarium.selector.currentVoxel;
 									if( ref && ref.sector ){
 										ref.sector.setCube( ref.x, ref.y, ref.z, Voxelarium.Voxels.Void )
-										ref.cluster.mesher.SectorUpdateFaceCulling( ref.sector, true )
-										//basicMesher.SectorUpdateFaceCulling_Partial( cluster, sector, Voxelarium.FACEDRAW_Operations.ALL, true )
-										ref.cluster.mesher.MakeSectorRenderingData( ref.sector );
+										Voxelarium.remeshSector( ref.sector );
 										Voxelarium.db.world.storeSector( ref.sector );
 									}
 								}
@@ -276,21 +278,60 @@ function onTouchCancel(event) {
 	function ignore(event) {
 			event.preventDefault();
 	}
+	// Listeners are registered ONCE and stay registered; `enabled` decides
+	// whether they do anything.
+	//
+	// enable()/disable() used to add and remove the whole set. That makes the
+	// DOM the place where "are these controls active" is recorded, and it is a
+	// poor place for it: the registration has to be kept in step by hand (the
+	// two lists had already drifted -- disable() removed a 'mouseup' that
+	// enable() in orbit_controls never added), every pair has to agree on the
+	// capture flag and the exact function identity or the remove silently does
+	// nothing, and an element swapped in by setDOM leaves listeners attached to
+	// the old one. None of that is load-bearing: the flag is.
+	//
+	// So each handler is wrapped once in a gate, the wrapped set is attached to
+	// whichever element is current, and enable()/disable() only flip a boolean.
+	function whenEnabled( fn ) {
+		return function( event ) {
+			if( !scope.enabled ) return;
+			return fn.call( this, event );
+		};
+	}
+
+	// contextmenu is gated too, deliberately. Suppressing the browser menu is
+	// arguably a property of the canvas rather than of these controls, but
+	// while disabled nothing was attached before, so the menu appeared -- and
+	// this refactor is not the place to change that.
+	const domListeners = [
+		[ 'contextmenu',     whenEnabled( ignore ) ],
+		[ 'touchstart',      whenEnabled( onTouchDown ) ],
+		[ 'touchend',        whenEnabled( onTouchUp ) ],
+		[ 'touchcancel',     whenEnabled( onTouchCancel ) ],
+		[ 'touchmove',       whenEnabled( onTouchMove ) ],
+		[ 'mousedown',       whenEnabled( onMouseDown ) ],
+		[ 'mouseup',         whenEnabled( onMouseUp ) ],
+		[ 'mousemove',       whenEnabled( onMouseMove ) ],
+		[ 'mousewheel',      whenEnabled( onMouseWheel ) ],
+		[ 'DOMMouseScroll',  whenEnabled( onMouseWheel ) ],   // firefox
+	];
+
+	// The ONE place listeners move, and only when the element itself changes.
+	let boundTo = null;
+	function bindTo( el ) {
+		if( boundTo === el ) return;
+		if( boundTo )
+			for( const [ name, fn ] of domListeners )
+				boundTo.removeEventListener( name, fn, false );
+		boundTo = el || null;
+		if( boundTo )
+			for( const [ name, fn ] of domListeners )
+				boundTo.addEventListener( name, fn, false );
+	}
+
 	this.enabled = false;
 	this.disable = function() {
 		this.enabled = false;
-		if( scope.domElement ){
-			scope.domElement.removeEventListener( 'contextmenu', ignore, false );
-			scope.domElement.removeEventListener( 'touchstart', onTouchDown, false );
-			scope.domElement.removeEventListener( 'touchend', onTouchUp, false );
-			scope.domElement.removeEventListener( 'touchcancel', onTouchCancel, false );
-			scope.domElement.removeEventListener( 'touchmove', onTouchMove, false );
-			scope.domElement.removeEventListener( 'mousedown', onMouseDown, false );
-			scope.domElement.removeEventListener( 'mouseup', onMouseUp, false );
-			scope.domElement.removeEventListener( 'mousemove', onMouseMove, false );
-			scope.domElement.removeEventListener( 'mousewheel', onMouseWheel, false );
-			scope.domElement.removeEventListener( 'DOMMouseScroll', onMouseWheel, false ); // firefox
-		}
 	}
 
 	this.onKeyDown = onKeyDown;
@@ -335,20 +376,17 @@ function onTouchCancel(event) {
 			}
 			//this.currentAddType = Voxelarium.Voxels.types[2];
 
-			scope.domElement.addEventListener( 'contextmenu', ignore, false );
-			scope.domElement.addEventListener( 'touchstart', onTouchDown, false );
-			scope.domElement.addEventListener( 'touchend', onTouchUp, false );
-			scope.domElement.addEventListener( 'touchcancel', onTouchCancel, false );
-			scope.domElement.addEventListener( 'touchmove', onTouchMove, false );
-			scope.domElement.addEventListener( 'mousedown', onMouseDown, false );
-			scope.domElement.addEventListener( 'mouseup', onMouseUp, false );
-			scope.domElement.addEventListener( 'mousemove', onMouseMove, false );
-			scope.domElement.addEventListener( 'mousewheel', onMouseWheel, false ); // firefox
-			scope.domElement.addEventListener( 'DOMMouseScroll', onMouseWheel, false ); // firefox
+			// Listeners are already attached -- see bindTo. This only has to
+			// catch the case where the element arrived after construction.
+			bindTo( scope.domElement );
 		}
 		//window.addEventListener( 'keydown', onKeyDown, false );
 		//window.addEventListener( 'keyup', onKeyUp, false );
 	}
+
+	// Attach to whatever we were constructed with. setDOM moves them if the
+	// element is replaced later.
+	bindTo( this.domElement );
 
 
 }
