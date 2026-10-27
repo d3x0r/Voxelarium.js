@@ -34,6 +34,17 @@ let arrayTex = null;
 let builtLayers = 0;       // layers allocated
 let builtTiles = -1;       // atlas fill level the layers were copied at
 
+// Force the next voxelTextureArray() to re-copy every tile.
+//
+// The "has anything new landed" test compares the atlas FILL LEVEL, which
+// counts tiles placed -- so replacing the pixels of a tile that already exists
+// does not change it and would be missed. Rather than infer that (and re-copy
+// on a timer, or diff the surface), reloading a texture is a development-time
+// action that says so explicitly. See Voxelarium.refreshAll().
+export function invalidateTextureArray() {
+	builtTiles = -1;
+}
+
 // How many tiles the atlas has accepted so far. add() walks x_ofs across a row
 // of texture_count and then steps y_ofs, so this is a monotonic count and a
 // cheap "has anything new landed" test.

@@ -166,6 +166,17 @@ function typeColors( index ) {
 }
 let tintLogged = 0;
 
+// Drop the cached face/edge colours so they are resampled.
+//
+// typeColors caches per type object, and a shader type caches immediately --
+// so an edited FaceColor or a reloaded texture would otherwise keep showing
+// the old value for the life of the process.
+export function resetTypeColors() {
+	colorCache.clear();
+	tintMissLogged.clear();
+	tintLogged = 0;
+}
+
 // Why a type has no tint yet, reported once each, so "it flickered then went
 // grey" can be separated from "its texture never arrived".
 const tintMissLogged = new Set();

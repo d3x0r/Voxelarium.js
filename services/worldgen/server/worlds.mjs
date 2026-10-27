@@ -33,9 +33,25 @@ try {
 
 let writeFailed = false;
 
+// The store lives in a subdirectory, which on a fresh checkout does not exist.
+// That has to be made before the write rather than discovered by it: vol.write
+// into a missing directory reports false on Windows and SEGFAULTS the process on
+// Linux (sack_filesys_open called fileno() on fopen's NULL result -- fixed in
+// SACK's winfiles.c, but a deployed build may predate the fix, and this service
+// crashing on the first createWorld is not worth the dependency). mkdir makes
+// intermediate directories and is quiet when the path is already there.
+function ensureStoreDir() {
+	const cut = Math.max( STORE_PATH.lastIndexOf( "/" ), STORE_PATH.lastIndexOf( "\\" ) );
+	if( cut > 0 ) vol.mkdir( STORE_PATH.slice( 0, cut ) );
+}
+
 function flush() {
 	try {
-		vol.write( STORE_PATH, JSOX.stringify( Object.fromEntries( worlds ) ) );
+		ensureStoreDir();
+		// write() REPORTS failure rather than throwing, so a false return has to
+		// be turned into one or a store that never persisted stays silent.
+		if( !vol.write( STORE_PATH, JSOX.stringify( Object.fromEntries( worlds ) ) ) )
+			throw new Error( "write to " + STORE_PATH + " refused" );
 		writeFailed = false;
 	} catch( err ) {
 		if( !writeFailed ) {

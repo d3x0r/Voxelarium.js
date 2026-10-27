@@ -180,6 +180,8 @@ export class Pawn {
 			this.handleNeed( msg );
 		} else if( msg.op === "move" ) {
 			this.handleMove( msg );
+		} else if( msg.op === "refresh" ) {
+			this.handleRefresh( msg );
 		} else {
 			console.log( "Unhandled pawn message:", msg);
 		}
@@ -235,6 +237,25 @@ export class Pawn {
 		// disconnects, which is the only moment the last position matters.
 		const me = this.presence();
 		for( const other of this.peers() ) other.send( { op:"player", ...me } );
+	}
+
+	// "Hey everyone, refresh."
+	//
+	// A development command: someone edited a voxel type or replaced a texture
+	// and wants every client to rebuild what it derived from it. Sent to the
+	// asker as well, since the asker is usually the editor peer and wants to
+	// see the result too.
+	//
+	// Deliberately carries no payload and no diff. Working out what actually
+	// changed, and persuading every client to apply exactly that, is a far
+	// larger problem than rebuilding -- and rebuilding is seconds, during
+	// development, on demand.
+	handleRefresh( msg ) {
+		const out = { op:"refresh" };
+		let n = 1;
+		this.send( out );
+		for( const other of this.peers() ) { other.send( out ); n++; }
+		console.log( "refresh requested by", this.id, "-> sent to", n, "client(s)" );
 	}
 
 	// Tell this pawn about everyone already here, and everyone here about it.

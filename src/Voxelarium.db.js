@@ -18,7 +18,8 @@ const WS = ( sack )?sack.WebSocket.Client : WebSocket;
 
 import {JSOX} from "jsox"
 import {encodeVoxels, decodeVoxels, encodeDensity, decodeDensity} from "./voxelCodec.mjs"
-import {meshSector, isoMaterial} from "./meshers/sectorIsosurface.js"
+import {meshSector, isoMaterial, resetTypeColors} from "./meshers/sectorIsosurface.js"
+import {invalidateTextureArray} from "./meshers/voxelTextureArray.js"
 
 // Sector voxels live as TYPE OBJECTS in sector.data.data, but travel as global
 // type indices. These two convert between them.
@@ -134,6 +135,37 @@ function attachSmoothMesh( sector ) {
 // on each edit, and nowhere else), so whoever changes voxels must also ask for
 // the rebuild. This is the sequence Sector.decode() uses for a wholesale
 // replace, face culling included.
+// Rebuild everything derived from voxel TYPES: tile pixels, cached colours,
+// and every mesh that baked either of them in.
+//
+// Deliberately a command rather than something inferred. Reloading a texture
+// or editing a type's colours is a development action, not a thing that
+// happens during play, and the alternatives are all worse: polling the atlas
+// for changes, diffing surfaces, or invalidating on a timer. So the editor
+// says "refresh" and the server relays it -- "hey everyone, refresh".
+//
+// Why each step is needed:
+//   texture array  its "anything new?" test counts tiles PLACED, so replacing
+//                  the pixels of an existing tile is invisible to it
+//   type colours   cached per type object, and shader types cache immediately
+//   remesh         EdgeColor/FaceColor are baked into vertex attributes at
+//                  mesh time, so a colour change is not visible until the
+//                  geometry is rebuilt -- same for MeshLayer and DrawInfo,
+//                  which change what is emitted at all
+//
+// Property edits that are only READ at draw time need none of this: sectors
+// hold type objects by reference, so those are live already.
+function refreshAll() {
+	invalidateTextureArray();
+	resetTypeColors();
+	const cluster = db.world?.currentCluster || db.world?.cluster;
+	const sectors = cluster?.SectorList || [];
+	for( const s of sectors ) remeshSectorSoon( s );
+	console.log( "[refresh] textures + colours invalidated,",
+		sectors.length, "sector(s) queued" );
+}
+Voxelarium.refreshAll = refreshAll;
+
 // Coalesce remesh requests that arrive in a burst.
 //
 // Voxel textures stream in one at a time, and each arrival used to remesh every
@@ -1077,6 +1109,11 @@ class Db  {
 		} else if( msg.op === "ident" ) {
 			l.name = msg.name;
 			db.on("name");
+		} else if( msg.op === "refresh" ) {
+			// Handled HERE rather than falling through to remoteMethods.js --
+			// that is code the server generates, and a dev command should not
+			// need a round trip through it.
+			refreshAll();
 		} else {
 			// Was db.pawn.handleMessage -- but the client Db has no `pawn`, so
 			// every message that was not init/ident died here with a TypeError.
