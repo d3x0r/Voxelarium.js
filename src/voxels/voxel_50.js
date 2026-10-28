@@ -1,4 +1,5 @@
 Voxelarium.Voxels.add( "Missing Voxel", {
+Rigid : true,
 Draw_TransparentRendering:0,
 Draw_FullVoxelOpacity:1,
 BvProp_CanBePickedUpByRobot:0,

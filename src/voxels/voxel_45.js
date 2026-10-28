@@ -1,4 +1,5 @@
 Voxelarium.Voxels.add( "Y-Material 1", {
+Rigid : false,
 Draw_TransparentRendering:0,
 Draw_FullVoxelOpacity:1,
 MiningHardness : 2000,

@@ -1,4 +1,5 @@
 Voxelarium.Voxels.add( "Lava", {
+Rigid : false,
 Draw_TransparentRendering:1,
 Draw_FullVoxelOpacity:0,
 BvProp_PlayerCanPassThrough:1,

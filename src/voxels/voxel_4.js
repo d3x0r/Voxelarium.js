@@ -1,5 +1,6 @@
 
 Voxelarium.Voxels.add( "BlackRock Red", {
+Rigid : false,
 Draw_TransparentRendering:0,
 Draw_FullVoxelOpacity:1,
 MiningHardness : 2000,

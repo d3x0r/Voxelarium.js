@@ -1,4 +1,5 @@
 Voxelarium.Voxels.add( "Optical Deflector/Splitter", {
+Rigid : true,
 Draw_TransparentRendering:0,
 Draw_FullVoxelOpacity:1,
 MiningHardness : 2000,

@@ -1,4 +1,5 @@
 Voxelarium.Voxels.add( "Pollen 1", {
+Rigid : false,
 Draw_TransparentRendering:1,
 Draw_FullVoxelOpacity:0,
 MiningHardness : 2000,

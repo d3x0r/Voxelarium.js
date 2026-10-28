@@ -1,4 +1,5 @@
 Voxelarium.Voxels.add( "Special Fire", {
+Rigid : true,
 Draw_FullVoxelOpacity:1,
 MiningHardness : 2000,
 MiningType:2,

@@ -1,4 +1,5 @@
 Voxelarium.Voxels.add( "Red Liquid", {
+Rigid : true,
 Draw_TransparentRendering:1,
 Draw_FullVoxelOpacity:0,
 MiningHardness : 2000,

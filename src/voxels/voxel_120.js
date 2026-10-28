@@ -1,4 +1,5 @@
 Voxelarium.Voxels.add( "Grey Cast Iron Bar", {
+Rigid : false,
 Draw_TransparentRendering:0,
 Draw_FullVoxelOpacity:1,
 MiningHardness : 8000,
