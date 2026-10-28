@@ -20,6 +20,7 @@ import {JSOX} from "jsox"
 import {encodeVoxels, decodeVoxels, encodeDensity, decodeDensity} from "./voxelCodec.mjs"
 import {meshSector, isoMaterial, resetTypeColors} from "./meshers/sectorIsosurface.js"
 import {invalidateTextureArray} from "./meshers/voxelTextureArray.js"
+import {meshLayersReady} from "./meshLayers.js"
 
 // Sector voxels live as TYPE OBJECTS in sector.data.data, but travel as global
 // type indices. These two convert between them.
@@ -83,13 +84,13 @@ function attachSectorMesh( sector ) {
 	pushStats.meshed++;
 }
 
-// Voxelarium.Settings.smooth_mesh (VOX_SMOOTH=1) meshes sectors as an
-// isosurface instead of cubes.
+// Voxelarium.Settings.smooth_mesh (VOX_SMOOTH=1, or ?smooth=1 in a browser)
+// routes terrain to the isosurface.
 //
-// Both meshes are built; the cube one is just hidden, so switching is a
-// visibility flip and the two can be compared directly. They should occupy the
-// same planes -- a solid region bounded by void produces identical bounds under
-// either, which is the check that the sample-origin convention is right.
+// It is a ROUTING switch, not a visibility one. Both meshers run over the same
+// grid and each treats the other's voxels as vacuum: terrain surfaces as an
+// isosurface, rigid things stay cubes, and every location is drawn exactly
+// once. With it off there is one mesher and cubes draw everything, as before.
 //
 // Read LAZILY, not into a module const. Settings is assigned in the body of
 // Voxelarium.js, and an imported module is fully evaluated before the importing
@@ -121,9 +122,10 @@ function attachSmoothMesh( sector ) {
 		sector.THREE_smooth.frustumCulled = false;
 		parent.add( sector.THREE_smooth );
 
-		// Hide the cube version rather than skip building it, so VOX_SMOOTH can
-		// be compared against the original without a restart.
-		if( sector.THREE_solid ) sector.THREE_solid.visible = false;
+		// Both meshes stay visible. They no longer draw the same voxels: with
+		// the isosurface running, the cube mesher skips everything on the iso
+		// layer (see meshLayers.js), so each location is covered exactly once
+		// and hiding the cubes now would delete the machines and plates.
 	} catch( err ) {
 		console.log( "isosurface failed for sector",
 			sector.pos.x+","+sector.pos.y+","+sector.pos.z, "-", err.message );
@@ -224,6 +226,19 @@ function flushRemeshQueue() {
 	}
 }
 let remeshLogged = 0;
+
+// The mesh layer table decides which mesher owns which voxel, and it arrives
+// asynchronously. Anything meshed before it lands was meshed as cubes-only
+// (see meshLayers.js), so re-mesh once -- through the same coalescing queue, so
+// it joins whatever streaming is already in flight instead of competing with it.
+meshLayersReady.then( ( loaded ) => {
+	if( !loaded ) return;
+	const cluster = db.world?.currentCluster || db.world?.cluster;
+	const sectors = cluster?.SectorList || [];
+	for( const s of sectors ) remeshSectorSoon( s );
+	if( sectors.length )
+		console.log( "[meshLayers] table loaded,", sectors.length, "sector(s) re-queued" );
+} );
 
 function remeshSector( sector ) {
 	try {

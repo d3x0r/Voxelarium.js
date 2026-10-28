@@ -66,26 +66,67 @@ if( typeof Voxelarium === "undefined" ){
 }
 globalThis.Voxelarium = window.Voxelarium = Voxelarium;
 
-// "1"/"true"/"yes" enable; anything else, or unset, falls back to the default.
-// Guarded for the browser, where there is no process.
-function envFlag( name, dflt ) {
-	const v = globalThis.process?.env?.[ name ];
-	if( v === undefined ) return dflt;
-	return v === "1" || v === "true" || v === "yes";
+// Every setting has three ways in, because the two hosts have different ones:
+// the desktop build is started by a batch file and sets VOX_SMOOTH=1, while a
+// browser tab has no environment at all. So each flag also answers to a query
+// parameter and to a localStorage key, in this order --
+//
+//   ?smooth=1            this load only; the one to paste into a URL
+//   localStorage vox.smooth   sticks across reloads; Voxelarium.setFlag() sets it
+//   VOX_SMOOTH=1         the desktop build (go.bat)
+//   the default
+//
+// "1"/"true"/"yes" enable, and so does a bare "?smooth" -- a parameter written
+// with no value is asking for the thing, not for the empty string.
+const params = ( typeof location !== "undefined" && location.search )
+	? new URLSearchParams( location.search ) : null;
+
+function truthy( v ) { return v === "" || v === "1" || v === "true" || v === "yes"; }
+
+// localStorage is absent in node and THROWS rather than returning null in a
+// browser with site data blocked, so neither case may reach the caller.
+function stored( key ) {
+	try { return globalThis.localStorage?.getItem( "vox." + key ) ?? undefined; }
+	catch( err ) { return undefined; }
 }
+
+function flag( key, envName, dflt ) {
+	const q = params?.get( key );
+	if( q !== null && q !== undefined ) return truthy( q );
+	const s = stored( key );
+	if( s !== undefined ) return truthy( s );
+	const v = globalThis.process?.env?.[ envName ];
+	if( v === undefined ) return dflt;
+	return truthy( v );
+}
+
 Object.assign( Voxelarium, { VERSION : "0.0.1",
 	  Settings : {
-	     VR : envFlag( "VOX_VR", false ),
-	     AltSpace : envFlag( "VOX_ALTSPACE", false ),
-	      use_basic_material : envFlag( "VOX_BASIC_MATERIAL", false ),
-	      use_vive : envFlag( "VOX_VIVE", false ),
+	     VR : flag( "vr", "VOX_VR", false ),
+	     AltSpace : flag( "altspace", "VOX_ALTSPACE", false ),
+	      use_basic_material : flag( "basic_material", "VOX_BASIC_MATERIAL", false ),
+	      use_vive : flag( "vive", "VOX_VIVE", false ),
 	      // Mesh sectors as an isosurface (marching tetrahedra) instead of
 	      // cubes. The cube mesh is still built and simply hidden, so this
 	      // swaps the look without changing what the world is made of.
-	      smooth_mesh : envFlag( "VOX_SMOOTH", false ),
+	      smooth_mesh : flag( "smooth", "VOX_SMOOTH", false ),
 	  }
 	}
 );
+
+// Settings is frozen below and the meshers read it as the world loads, so this
+// deliberately only changes what the NEXT load does -- from the console:
+//   Voxelarium.setFlag( "smooth", true ); location.reload();
+Voxelarium.setFlag = function( key, on ) {
+	try {
+		if( on === undefined ) globalThis.localStorage?.removeItem( "vox." + key );
+		else globalThis.localStorage?.setItem( "vox." + key, on ? "1" : "0" );
+	} catch( err ) {
+		console.warn( "setFlag: localStorage is not writable here -", err.message );
+		return false;
+	}
+	return true;
+};
 
 // The updateVoxelariumSettings() hook below cannot fire under ESM: the HTML
 // pages defined that function as a peer <script> before these loaded, but an

@@ -5,6 +5,23 @@ import THREE from "../three.loader.js"
 // deliberately does not use them -- see the note there.
 import "../three.js/personalFill.js"
 import  "./constants.js"
+import { isCubeType, multiMesh, layerOfType } from "./meshLayers.js"
+
+// True when `voxel` is solid AND belongs to the other mesher.
+//
+// Face culling asks "is the neighbour opaque?", which was the whole question
+// while one mesher drew everything. With two, opacity is not enough: the
+// neighbour has to be opaque IN THE SAME MESH. A copper bar against rock had
+// its side culled because rock is opaque -- but rock is now drawn by the
+// isosurface, whose surface pulls back from the cube face, so nothing covered
+// the hole and you could see straight through the bar from one side.
+//
+// Void answers null here (it is in neither layer), so an exposed face is left
+// to the ordinary opacity test.
+function otherMeshLayer( here, voxel ) {
+	const layer = voxel && layerOfType( voxel );
+	return !!layer && layer !== here;
+}
 
 
 Voxelarium.BasicMesher = function(  ) {
@@ -239,6 +256,9 @@ Voxelarium.BasicMesher = function(  ) {
 			var info;
 
       const tables = sector.cluster.lookupTables;
+			// Hoisted: constant for the whole sector, and the inner body runs
+			// once per voxel.
+			const crossLayer = multiMesh();
 			//sectorTable[0].Flag_Void_Regular = true;
 			//sectorTable[0].Flag_Void_Transparent = true;
 
@@ -311,6 +331,23 @@ Voxelarium.BasicMesher = function(  ) {
 							info |= ( ( SubTable[BlocMatrix[1][5].properties.DrawInfo & Voxelarium.ZVOXEL_DRAWINFO_CULLINGBITS] ) & Voxelarium.FACEDRAW_Operations.RIGHT );
 							info |= ( ( SubTable[BlocMatrix[0][4].properties.DrawInfo & Voxelarium.ZVOXEL_DRAWINFO_CULLINGBITS] ) & Voxelarium.FACEDRAW_Operations.BELOW );
 							info |= ( ( SubTable[BlocMatrix[2][4].properties.DrawInfo & Voxelarium.ZVOXEL_DRAWINFO_CULLINGBITS] ) & Voxelarium.FACEDRAW_Operations.ABOVE );
+
+							// Put back every face the table culled against the
+							// OTHER mesher's voxels -- see otherMeshLayer().
+							// Only adds faces, so with one mesher (crossLayer
+							// false) the result is bit-for-bit what it was.
+							if( crossLayer ) {
+								const here = layerOfType( BlocMatrix[1][4] );
+								if( here ) {
+									const FD = Voxelarium.FACEDRAW_Operations;
+									if( otherMeshLayer( here, BlocMatrix[1][1] ) ) info |= FD.BEHIND;
+									if( otherMeshLayer( here, BlocMatrix[1][7] ) ) info |= FD.AHEAD;
+									if( otherMeshLayer( here, BlocMatrix[1][3] ) ) info |= FD.LEFT;
+									if( otherMeshLayer( here, BlocMatrix[1][5] ) ) info |= FD.RIGHT;
+									if( otherMeshLayer( here, BlocMatrix[0][4] ) ) info |= FD.BELOW;
+									if( otherMeshLayer( here, BlocMatrix[2][4] ) ) info |= FD.ABOVE;
+								}
+							}
 						}
 
 						// Write face culling info to face culling table
@@ -625,6 +662,12 @@ Voxelarium.BasicMesher = function(  ) {
 								if( voxel && info != Voxelarium.FACEDRAW_Operations.NONE )
 								{
                                     if( voxel.properties.DrawInfo === Voxelarium.ZVOXEL_DRAWINFO_VOID )
+                                        Draw = false;
+                                    // Terrain belongs to the isosurface pass when one is
+                                    // running; drawing it here too would put cubes inside
+                                    // the smooth surface. With no second mesher this test
+                                    // is off and cubes draw everything, as they always did.
+                                    else if( multiMesh() && !isCubeType( voxel ) )
                                         Draw = false;
 									else if( voxel.properties.Draw_TransparentRendering )
 										{ Draw = false; sector.Flag_Void_Transparent = false; }

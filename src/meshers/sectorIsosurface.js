@@ -7,6 +7,9 @@ import {
 import { Voxelarium } from "../Voxelarium.core.js"
 import mt2 from "./marchingtetrahedra2.js"
 import { voxelTextureArray, layerOf } from "./voxelTextureArray.js"
+// NB voxelTextureArray's layerOf is a TEXTURE ARRAY layer; this one is which
+// mesher owns a voxel. Only the mesh-layer test is wanted here.
+import { isIsoLayer } from "../meshLayers.js"
 
 // Isosurface meshing for a sector, over the marching-tetrahedra mesher.
 //
@@ -418,6 +421,21 @@ export function buildField( sector, border = BORDER.outside ) {
 				const si = from.getOffset( lx, ly, lz );
 				const t = from.data.data[ si ];
 				const m = from.data.mass[ si ];
+				const ti = t && t !== voidType ? ( typeIndex.get( t ) ?? 0 ) : 0;
+
+				// Not this mesher's layer -> empty here.
+				//
+				// A location is meshed twice over one grid, and each pass has to
+				// see the other's voxels as vacuum or they would both draw the
+				// same solid. A machine block therefore leaves a hole in the
+				// terrain surface, which is correct: the cube mesh fills it.
+				// Where the two meet, neither culls against the other yet, so
+				// there is a seam of hidden faces to deal with separately.
+				if( ti && !isIsoLayer( ti, t ) ) {
+					data[ di ] = VOID_FIELD;
+					elem[ di ] = 0;
+					continue;
+				}
 
 				// mass IS the field when the generator supplied one: a signed
 				// density over [-1,+1] whose zero crossing is the surface, so

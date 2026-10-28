@@ -1062,7 +1062,23 @@ function initVoxelarium() {
 			Voxelarium.db.world.cluster = cluster;
 			Voxelarium.db.world.loadSector( sector ); // hook into database event read.
 
-			cluster.THREE_solid.add( sector.THREE_solid = new THREE.Mesh( sector.solid_geometry.geometry, geometryShader ) );
+			// frustumCulled OFF, as attachSectorMesh() does for streamed sectors.
+			//
+			// A sector's bounds are never maintained: three computes
+			// geometry.boundingSphere once, on the first render, and nothing
+			// invalidates it when the mesher rebuilds the attribute arrays. It
+			// is computed over the WHOLE array -- including the slack past
+			// `used`, which is zeros, i.e. the cluster origin.
+			//
+			// While cubes drew the entire world that sphere was huge and the
+			// test always passed. With the isosurface taking the terrain, this
+			// mesh holds only the placed rigid blocks, so the sphere shrinks to
+			// something like "origin to those blocks" and the blocks sit near
+			// its rim -- which culls them over part of the view even while you
+			// are looking straight at them.
+			sector.THREE_solid = new THREE.Mesh( sector.solid_geometry.geometry, geometryShader );
+			sector.THREE_solid.frustumCulled = false;
+			cluster.THREE_solid.add( sector.THREE_solid );
 
 			scene2.add( Voxelarium.selector.meshGlow );
 			scene3.add( Voxelarium.selector.mesh );
