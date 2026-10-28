@@ -26,9 +26,27 @@ function setSceneEdgeMode( scene, enabled ) {
 		if ( material?.userData?.edgeOnly ) {
 			if ( material.userData.voxelariumDepthWrite === undefined ) {
 				material.userData.voxelariumDepthWrite = material.depthWrite;
+				material.userData.voxelariumBlending = material.blending;
 			}
 			material.userData.edgeOnly.value = enabled ? 1 : 0;
-			material.depthWrite = enabled ? false : material.userData.voxelariumDepthWrite;
+
+			// Depth behaviour follows the same x-ray flag the selector uses.
+			//
+			// Occluded (the default): the edge material draws the full
+			// geometry, so letting it write depth costs nothing and gives the
+			// pass exactly the occlusion the solid world has.
+			//
+			// X-ray: no depth writes, AND additive blending. Additive is not
+			// decoration here. Each pass() owns its own depth buffer, so with
+			// nothing writing to it the surviving edge is simply whichever drew
+			// last -- and three sorts opaques front-to-back by distance, so the
+			// winner flips as you cross a world axis. That is the inconsistency
+			// x-ray had. Additive accumulation is order-independent, so it
+			// looks the same from every side.
+			const seeThrough = enabled && ( Voxelarium.Settings?.glow_xray ?? true );
+			material.depthWrite = seeThrough ? false : material.userData.voxelariumDepthWrite;
+			material.blending = seeThrough ? THREE.AdditiveBlending
+				: material.userData.voxelariumBlending;
 		}
 	} );
 }
@@ -58,6 +76,16 @@ function makeComposers( renderer, sceneFlat, preFlatSetup, sceneGlow, preGlowSet
 	}
 
 	if ( sceneGlow ) {
+		// BROKEN, and it is why the edge-only glow is not running at all:
+		// this tests the SCENE's name, and nothing ever names a scene
+		// PASS_GLOW -- so isGlowPass is always false, edgeOnly stays 0, and
+		// glowPass is just bloom over the textured world.
+		//
+		// It cannot be repaired here either: worldPass and glowPass render the
+		// SAME scene object, so scene.onBeforeRender has no way to tell which
+		// of the two it is being called for. Making the edge pass real needs
+		// either a second scene, or per-pass material overrides, not a name
+		// test. Left as-is deliberately rather than half-fixed.
 		sceneGlow.onBeforeRender = () => {
 			const isGlowPass = sceneGlow.name === PASS_GLOW;
 			if ( isGlowPass ) {

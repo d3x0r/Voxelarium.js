@@ -106,10 +106,20 @@ Object.assign( Voxelarium, { VERSION : "0.0.1",
 	     AltSpace : flag( "altspace", "VOX_ALTSPACE", false ),
 	      use_basic_material : flag( "basic_material", "VOX_BASIC_MATERIAL", false ),
 	      use_vive : flag( "vive", "VOX_VIVE", false ),
-	      // Mesh sectors as an isosurface (marching tetrahedra) instead of
-	      // cubes. The cube mesh is still built and simply hidden, so this
-	      // swaps the look without changing what the world is made of.
+	      // Route terrain to the isosurface mesher (marching tetrahedra) and
+	      // leave manufactured shapes as cubes. A ROUTING switch, not a
+	      // visibility one: both meshers run over the same grid, each treating
+	      // the other's voxels as vacuum, so every location is drawn exactly
+	      // once. Off means one mesher and cubes draw everything. See
+	      // src/meshLayers.js.
 	      smooth_mesh : flag( "smooth", "VOX_SMOOTH", false ),
+	      // Selector glow draws through solids.
+	      //
+	      // Defaults ON, which is what the editor has always done -- this is a
+	      // mode, not a change of behaviour. Turn it off (?xray=0, or
+	      // VOX_GLOW_XRAY=0) and the glow is occluded by the world like
+	      // anything else, leaving only the wireframe box showing through.
+	      glow_xray : flag( "xray", "VOX_GLOW_XRAY", true ),
 	  }
 	}
 );

@@ -71,6 +71,27 @@ selector.glowMaterial.transparent = true;
 selector.glowMaterial.opacity = GLOW_OPACITY;
 selector.glowMaterial.blending = THREE.AdditiveBlending;
 
+// X-ray mode for the GLOW only (Voxelarium.Settings.glow_xray, ?xray=0,
+// VOX_GLOW_XRAY=0).
+//
+// The wireframe box above keeps depthTest off unconditionally: it is a UI
+// affordance saying "this is the voxel you are pointing at", and an affordance
+// you cannot see is useless. The glow is decoration on top of that, so it is
+// the part worth being able to occlude -- the split is "UI shows through, the
+// world's lighting does not".
+//
+// Read LAZILY. Settings is assigned in the body of Voxelarium.js, and an
+// imported module is fully evaluated before the importing module's body runs,
+// so at this file's top level Voxelarium.Settings does not exist yet (the same
+// trap documented in Voxelarium.db.js). Latched on the first update that finds
+// Settings present, since Settings is frozen and cannot change afterwards.
+let xrayApplied = false;
+function applyXray() {
+    if( xrayApplied || !Voxelarium.Settings ) return;
+    selector.glowMaterial.depthTest = !Voxelarium.Settings.glow_xray;
+    xrayApplied = true;
+}
+
 selector.mesh = new THREE.LineSegments( selector.geometry, selector.material );
 selector.meshGlow = new THREE.Mesh( selector.glowGeometry, selector.glowMaterial );
 selector.mesh.frustumCulled = false;
@@ -151,6 +172,10 @@ function stateColor( state ) {
 }
 
 Voxelarium.selector.update = function() {
+    // Before the early-out below: that returns whenever the selection has not
+    // changed, which is most frames, including the first ones after Settings
+    // lands.
+    applyXray();
     var color = stateColor( voxelState( currentRef ) );
     var unit = currentRef?currentRef.cluster.voxelUnitSize:0;
     var x = 0

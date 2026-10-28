@@ -1,5 +1,5 @@
 Voxelarium.Voxels.add( "Vapor Phase Deposition Unit", {
-Rigid : true,
+rigid : true,
 Draw_FullVoxelOpacity:1,
 MiningHardness : 2000,
 MiningType:2,

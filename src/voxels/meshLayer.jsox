@@ -18,7 +18,7 @@
 // SUPERSEDED, and kept only as a fallback for a type that declares nothing.
 //
 // Every verdict below -- the rigid list and the hand corrections -- has been
-// written into the voxel types themselves as a boolean `Rigid` property
+// written into the voxel types themselves as a boolean `rigid` property
 // (src/voxels/voxel_<n>.js), which is where the answer belongs: whether a block
 // has a fixed manufactured shape is a property of the block, not of a lookup
 // table that has to be kept in step with one. meshLayers.js reads the type

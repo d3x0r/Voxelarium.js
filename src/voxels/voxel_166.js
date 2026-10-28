@@ -1,5 +1,5 @@
 Voxelarium.Voxels.add( "R-3 Pump Rotor", {
-Rigid : true,
+rigid : true,
 Draw_TransparentRendering:0,
 Draw_FullVoxelOpacity:1,
 MiningHardness : 2000,

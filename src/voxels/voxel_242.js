@@ -1,5 +1,5 @@
 Voxelarium.Voxels.add( "Aroma 1", {
-Rigid : false,
+rigid : false,
 Draw_TransparentRendering:1,
 Draw_FullVoxelOpacity:0,
 MiningHardness : 2000,

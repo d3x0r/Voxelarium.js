@@ -1,5 +1,5 @@
 Voxelarium.Voxels.add( "Iron bar", {
-Rigid : true,
+rigid : true,
 Draw_TransparentRendering:0,
 Draw_FullVoxelOpacity:1,
 MiningHardness : 8000,

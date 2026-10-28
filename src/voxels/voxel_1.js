@@ -2,7 +2,7 @@
 
 
 Voxelarium.Voxels.add( "BlackRockType", {
-		Rigid : false,
+		rigid : false,
 		VoxelTypeName:"BlackRock Blue",
 		Draw_TransparentRendering:0,
 		Draw_FullVoxelOpacity:1,

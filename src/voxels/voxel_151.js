@@ -1,5 +1,5 @@
 Voxelarium.Voxels.add( "Lead Bar", {
-Rigid : false,
+rigid : false,
 Draw_TransparentRendering:0,
 Draw_FullVoxelOpacity:1,
 MiningHardness : 1000,

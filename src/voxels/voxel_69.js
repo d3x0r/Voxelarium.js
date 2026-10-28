@@ -1,5 +1,5 @@
 Voxelarium.Voxels.add( "Red Wood to remove", {
-Rigid : false,
+rigid : false,
 Draw_TransparentRendering:0,
 Draw_FullVoxelOpacity:1,
 MiningHardness : 2000,

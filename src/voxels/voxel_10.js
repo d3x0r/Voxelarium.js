@@ -1,5 +1,5 @@
 Voxelarium.Voxels.add( "BlackRock White", {
-    Rigid : false,
+    rigid : false,
     Draw_TransparentRendering:0,
     Draw_FullVoxelOpacity:1,
     BvProp_CombinableWith_GreenAcid : 0,

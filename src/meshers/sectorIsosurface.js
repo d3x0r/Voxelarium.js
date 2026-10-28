@@ -100,11 +100,24 @@ function typeColors( index ) {
 	const atlas = Voxelarium.TextureAtlas;
 	const px = atlas?.texture?.image?.data;
 	const coords = type.textureCoords?.coord;
+
+	// There are TWO atlas implementations and they store pixels differently.
+	//
+	//   textureAtlas.sack.image.js  (sack-gui) a DataTexture built from
+	//       canvas.imageSurface(), so texture.image.data IS the pixels.
+	//   textureAtlas.canvas.js      (browser)  a plain Texture over an
+	//       HTMLCanvasElement. There is no image.data at all; the pixels come
+	//       back through the 2D context.
+	//
+	// Only the first was handled, so in the browser every textured type
+	// reported "atlas has no pixel data yet" and sampled grey -- permanently,
+	// since no later arrival can produce a field that implementation never has.
+	const ctx2d = px ? null : atlas?.context;
 	// No tile yet (texture still downloading, or the blit was skipped): use the
 	// fallback WITHOUT caching, so it is recomputed once the tile lands.
-	if( !px || !coords || !coords.size || !coords.size.x ) {
+	if( ( !px && !ctx2d ) || !coords || !coords.size || !coords.size.x ) {
 		reportTintMiss( index, type,
-			!px ? "atlas has no pixel data yet"
+			( !px && !ctx2d ) ? "atlas has neither image.data nor a 2D context"
 			: !coords ? "type has no textureCoords (texture never loaded?)"
 			: "textureCoords has zero size (atlas full, or blit was skipped)" );
 		return { face: FALLBACK_FACE, edge, hasEdge };
@@ -113,25 +126,43 @@ function typeColors( index ) {
 	let tint = FALLBACK_FACE;
 	try {
 		const H = atlas.canvas.height;
-		// Row pitch from the buffer, not from width: sack surfaces allocate to
-		// pwidth, which can exceed the visible width.
-		const stride = ( px.length / H ) | 0;
 		const x0 = Math.round( coords.position.x * atlas.canvas.width );
 		const size = atlas.texture_size;
-		// Sack surfaces are stored BOTTOM-UP: tile row 0 lives at memory row
-		// H - y - size. Measured, not assumed -- an orientation probe summed
-		// both candidate rows and only the flipped one had any content
-		// (top-down 0/0/0 vs bottom-up 1992/2475/4514). The atlas's own UVs
-		// agree: they emit `1 - scalar*y_ofs` for V.
-		const y0 = H - Math.round( coords.position.y * H ) - size;
+
+		let data, stride, y0;
+		if( ctx2d ) {
+			// Canvas rows are TOP-DOWN, and the tile was blitted at
+			// texture_size * y_ofs, which is exactly coords.position.y * H.
+			// No flip here: bottom-up is a sack-surface property, not an
+			// atlas-layout one. getImageData hands back just this tile, so the
+			// read is already windowed and the pitch is the tile's own.
+			data = ctx2d.getImageData( x0, Math.round( coords.position.y * H ),
+				size, size ).data;
+			stride = size * 4;
+			y0 = 0;
+		} else {
+			data = px;
+			// Row pitch from the buffer, not from width: sack surfaces allocate
+			// to pwidth, which can exceed the visible width.
+			stride = ( px.length / H ) | 0;
+			// Sack surfaces are stored BOTTOM-UP: tile row 0 lives at memory row
+			// H - y - size. Measured, not assumed -- an orientation probe summed
+			// both candidate rows and only the flipped one had any content
+			// (top-down 0/0/0 vs bottom-up 1992/2475/4514). The atlas's own UVs
+			// agree: they emit `1 - scalar*y_ofs` for V.
+			y0 = H - Math.round( coords.position.y * H ) - size;
+		}
+		// The windowed read starts at the tile, the whole-surface read starts at
+		// the tile's column within the row.
+		const xBase = ctx2d ? 0 : x0;
 
 		let r = 0, g = 0, b = 0, n = 0;
 		for( let y = 0; y < size; y += 4 ) {
 			const row = ( y0 + y ) * stride;
 			for( let x = 0; x < size; x += 4 ) {
-				const i = row + ( x0 + x ) * 4;
+				const i = row + ( xBase + x ) * 4;
 				// RGBA: the decoders run in GL colour mode, so no swap.
-				r += px[ i ]; g += px[ i + 1 ]; b += px[ i + 2 ];
+				r += data[ i ]; g += data[ i + 1 ]; b += data[ i + 2 ];
 				n++;
 			}
 		}
@@ -191,12 +222,17 @@ function reportTintMiss( index, type, why ) {
 }
 
 
-// Plain lit material for the isosurface.
+// Lit material for the isosurface: triplanar sampling of the per-type array
+// texture, falling back to the flat per-vertex tint for any type with no layer.
 //
 // NOT the voxel shader: that one needs per-vertex in_Color / in_FaceColor /
 // in_Modulous / in_Pow / in_Flags, which the tetrahedra mesher does not emit.
-// Wiring the atlas and the type blending (types1/types2/deltas ARE returned,
-// so the data is there) is the next step; this is enough to see the surface.
+//
+// (This comment used to say wiring the atlas was "the next step". It is not --
+// it is wired, and reading that as a placeholder sent a search for a missing
+// feature when the actual fault was voxelTextureArray() handing back null in
+// the browser. Still outstanding is the per-vertex type BLENDING across a
+// material boundary: types1/types2/typeDelta are emitted and unused.)
 let sharedMaterial = null;
 let sharedTexture = null;
 export function isoMaterial( voxelUnitSize = 0.1 ) {

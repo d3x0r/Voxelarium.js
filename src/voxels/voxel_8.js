@@ -1,5 +1,5 @@
 Voxelarium.Voxels.add( "BlackRock Light Green", {
-Rigid : false,
+rigid : false,
 Draw_TransparentRendering:0,
 Draw_FullVoxelOpacity:1,
 MiningHardness : 2000,

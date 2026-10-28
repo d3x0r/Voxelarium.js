@@ -1,5 +1,5 @@
 Voxelarium.Voxels.add( "Laser Transmission/Reception Unit", {
-Rigid : true,
+rigid : true,
 Draw_TransparentRendering:0,
 Draw_FullVoxelOpacity:1,
 MiningHardness : 2000,

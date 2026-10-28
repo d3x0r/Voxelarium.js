@@ -1,5 +1,5 @@
 Voxelarium.Voxels.add( "White Block 1", {
-Rigid : true,
+rigid : true,
 Draw_TransparentRendering:0,
 Draw_FullVoxelOpacity:1,
 Grip_Horizontal:0.0002,

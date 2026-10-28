@@ -1,5 +1,5 @@
 Voxelarium.Voxels.add( "Belt Conveyor D2", {
-Rigid : true,
+rigid : true,
 Draw_TransparentRendering:0,
 Draw_FullVoxelOpacity:1,
 MiningHardness : 2000,

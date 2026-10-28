@@ -1,5 +1,5 @@
 Voxelarium.Voxels.add( "Multi-Purpose Robot", {
-Rigid : true,
+rigid : true,
 Draw_TransparentRendering:0,
 Draw_FullVoxelOpacity:1,
 MiningHardness : 2000,

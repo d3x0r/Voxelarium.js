@@ -88,13 +88,35 @@ function indexOf( type ) {
 	return i === undefined ? -1 : i;
 }
 
+// What the TYPE says about itself, or null if it says nothing.
+//
+// `rigid` is a boolean on the type (src/voxels/voxel_<n>.js) and is the real
+// answer: a block either has a fixed manufactured shape or it does not, and
+// that is a property of the thing, not of a lookup table. meshLayer.jsox was a
+// first-pass classifier guessed from the artwork; its verdicts, corrections
+// included, were written into the types, so it is now only a fallback for a
+// type that declares nothing.
+//
+// Lower case deliberately. The capitalised names around it (DrawInfo,
+// EdgeColor, MiningHardness) are C++ legacy; new attributes follow JS.
+//
+// MeshLayer (the string form) is still honoured for anything setting it at
+// runtime, but `rigid` wins -- a type that declares both means the boolean.
+function declaredLayer( type ) {
+	const props = type?.properties;
+	if( !props ) return null;
+	if( typeof props.rigid === "boolean" ) return props.rigid ? LAYER.cube : LAYER.iso;
+	const s = props.MeshLayer;
+	return ( s === LAYER.cube || s === LAYER.iso ) ? s : null;
+}
+
 // Layer for a type object. An index that cannot be resolved means a type the
 // table never saw, and the safe answer is the layer that draws everything it is
 // given -- better a terrain voxel drawn as a cube than a voxel drawn by nobody.
 export function layerOfType( type ) {
 	if( !type ) return null;
-	const declared = type.properties?.MeshLayer;
-	if( declared === LAYER.cube || declared === LAYER.iso ) return declared;
+	const declared = declaredLayer( type );
+	if( declared ) return declared;
 	const i = indexOf( type );
 	if( i < 0 ) return LAYER.cube;
 	return layerOf( i, type );
@@ -106,9 +128,9 @@ export function isCubeType( type ) { return layerOfType( type ) === LAYER.cube; 
 export function layerOf( index, type ) {
 	if( !index ) return null;
 	const t = type || Voxelarium.Voxels?.types[ index ];
-	// An explicit property on the type always wins over the table.
-	const declared = t?.properties?.MeshLayer;
-	if( declared === LAYER.cube || declared === LAYER.iso ) return declared;
+	// The type's own declaration always wins over the table.
+	const declared = declaredLayer( t );
+	if( declared ) return declared;
 	if( !tableLoaded ) return LAYER.cube;       // see meshLayersReady above
 	return rigidSet().has( index ) ? LAYER.cube : LAYER.iso;
 }

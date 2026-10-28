@@ -75,13 +75,45 @@ export function layerOf( index ) {
 // 16KB, so the whole table is a few megabytes.
 export function voxelTextureArray() {
 	const atlas = Voxelarium.TextureAtlas;
-	const px = atlas?.texture?.image?.data;
-	if( !px ) return null;
-
 	const types = Voxelarium.Voxels.types;
-	const size = atlas.texture_size;
-	const H = atlas.canvas.height;
-	const stride = ( px.length / H ) | 0;
+	const size = atlas?.texture_size;
+	const H = atlas?.canvas?.height;
+
+	// Two atlas implementations, two ways to reach the pixels.
+	//
+	//   textureAtlas.sack.image.js  (sack-gui) DataTexture over a sack surface:
+	//       texture.image.data, allocated to pwidth, stored BOTTOM-UP.
+	//   textureAtlas.canvas.js      (browser)  plain Texture over an
+	//       HTMLCanvasElement: no image.data at all, pixels via getImageData,
+	//       tightly packed and TOP-DOWN.
+	//
+	// Only the first was handled, and the bail was `if( !px ) return null` --
+	// so in the browser this returned null forever, the isosurface never got an
+	// array texture, and the material fell back to the flat per-vertex tint.
+	// That is why the same surface was fully textured under `go` and a flat
+	// colour in a browser tab: not a placeholder, just unreachable pixels.
+	//
+	// One whole-canvas read rather than one per tile: ~250 getImageData calls
+	// would cost more than the single 16MB copy, and this runs only while tiles
+	// are still arriving.
+	let px = atlas?.texture?.image?.data;
+	let stride, topDown = false;
+	if( px ) {
+		stride = ( px.length / H ) | 0;
+	} else {
+		const ctx = atlas?.context;
+		if( !ctx?.getImageData ) return null;
+		try {
+			px = ctx.getImageData( 0, 0, atlas.canvas.width, H ).data;
+		} catch( err ) {
+			// A tainted canvas cannot be read back. Nothing to do here but let
+			// the caller keep the flat tint.
+			console.warn( "[texarray] atlas canvas is unreadable -", err.message );
+			return null;
+		}
+		stride = atlas.canvas.width * 4;
+		topDown = true;
+	}
 
 	// Rebuild when types appear (the table grows as voxels register) and
 	// re-copy when tiles land. Tiles arrive asynchronously over the whole load,
@@ -143,11 +175,15 @@ export function voxelTextureArray() {
 		if( ( props.DrawInfo & Voxelarium.ZVOXEL_DRAWINFO_SHADER ) !== 0 ) continue;
 
 		const x0 = Math.round( coords.position.x * atlas.canvas.width );
-		const y0 = H - Math.round( coords.position.y * H ) - size;
+		// Top-down source: the tile was blitted at texture_size * y_ofs, which
+		// is exactly coords.position.y * H, and row 0 is row 0.
+		const yTop = Math.round( coords.position.y * H );
+		const y0 = topDown ? yTop : H - yTop - size;
 		let out = t * size * size * 4;
 		for( let y = 0; y < size; y++ ) {
-			// Flip while copying: surface row (y0 + size-1 - y) is tile row y.
-			let i = ( y0 + size - 1 - y ) * stride + x0 * 4;
+			// Bottom-up source needs the flip: surface row (y0 + size-1 - y) is
+			// tile row y. Top-down reads straight through.
+			let i = ( topDown ? ( y0 + y ) : ( y0 + size - 1 - y ) ) * stride + x0 * 4;
 			for( let x = 0; x < size; x++, i += 4, out += 4 ) {
 				dst[ out + 0 ] = px[ i + 0 ];
 				dst[ out + 1 ] = px[ i + 1 ];

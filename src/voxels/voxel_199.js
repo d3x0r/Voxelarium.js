@@ -1,5 +1,5 @@
 Voxelarium.Voxels.add( "End Mark", {
-Rigid : true,
+rigid : true,
 Draw_FullVoxelOpacity:1,
 MiningHardness : 2000,
 MiningType:2,

@@ -1,5 +1,5 @@
 Voxelarium.Voxels.add( "Aluminium Ore", {
-Rigid : false,
+rigid : false,
 Draw_FullVoxelOpacity:1,
 MiningHardness : 2000,
 MiningType:2,
