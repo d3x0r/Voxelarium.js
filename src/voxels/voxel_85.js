@@ -1,4 +1,7 @@
-Voxelarium.Voxels.add( "Water", {
+Voxelarium.Voxels.add( class Water extends Voxelarium.VoxelType {
+static id = 85;
+static title = "Water";
+static properties = {
 rigid : true,
 Draw_TransparentRendering:1,
 Draw_FullVoxelOpacity:0,
@@ -13,5 +16,6 @@ BvProp_Pumpable_ByPump_T1 : 1,
 BvProp_Pumpable_ByPump_T2 : 1,
 BvProp_Loadable_ByLoader_L1 : 0,
 Documentation_PageNum : 1286
+};
 }
 )

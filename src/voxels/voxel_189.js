@@ -1,9 +1,13 @@
-Voxelarium.Voxels.add( "Microcontroller", {
+Voxelarium.Voxels.add( class Microcontroller extends Voxelarium.VoxelType {
+static id = 189;
+static title = "Microcontroller";
+static properties = {
 rigid : true,
 Draw_FullVoxelOpacity:1,
 MiningHardness : 2000,
 MiningType:2,
 BvProp_Active:1,
 Documentation_PageNum : 1438,
+};
 }
 )

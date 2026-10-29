@@ -6,6 +6,7 @@ import {Voxelarium} from "./Voxelarium.core.js"
 // first. Most of src/ gets away with the global because it only touches THREE
 // inside functions or class fields.
 import THREE from "../three.loader.js"
+import {packVoxelTypes, unpackVoxelType, attachWireTexture} from "./voxelWire.js"
 
 const sack = await( await import( "@d3x0r/sack-gui" ).then( (module)=>{
 		return module.sack;
@@ -1168,51 +1169,44 @@ export {db};
 
 
 
+// Adopt the voxel types a stored world carries.
+//
+// NOTE: nothing calls this. initialVoxelTypeLoad below assigns
+// `db.world.voxelInfo` a plain object (see the field's declaration in db.world),
+// and a plain object has no .path(), so this would throw on its first line if it
+// ever ran -- it is a leftover of the gun-backed design, and
+// src/voxelarium.gun.db.js still calls its copy. Kept and kept in step with the
+// format, because it is the only description of how a client would take on a
+// world's own types rather than its local ones.
 function loadVoxels(cb, val){
-	var count = val.voxelTypeCount;
-	console.log( "have " , count )
+	// Counted, not scanned: `val.voxelTypeCount` describes the stored set, while
+	// what has to be waited for is the textures still decoding. The old version
+	// mixed the two -- it decremented the count twice on the textured path and
+	// once more after the walk -- so cb() fired partway through the load, which
+	// on this path means "the world is ready" with types still missing.
+	let pending = 1;                       // the walk itself; released at the end
+	const done = () => { if( !--pending ) cb(); };
 
 	db.world.voxelInfo.path( "voxelTypes" ).map().on( (data,field)=>{
-		console.log( "map in voxelTypes" );
-		var t = Voxelarium.Voxels.types[Number(field)];
-      if( t ) return;
-      //console.log( "reloading ", field, data.ID)
-      t = Voxelarium.Voxels.types[data.ID] = eval( data.code );
-
-      if( data.texture ) {
-	console.log( "add count:", count );
-        count++;
-        ( t.image = new Image() ).src = (t.textureData = data.texture);
-
-          t.image.onload = ()=> {
-             //console.log( "Wait until load to setup coords")
-             t.textureCoords = Voxelarium.TextureAtlas.add( t.image )
-             //console.log( "pending ", count );
-		console.log( "count:", count );
-             if( !--count ) { console.log( "ZERO!" ); cb(); }
-          }
-
-      }else {
-	count--;
-	}	
-	console.log( "count:", count );
-      if( !--count ) cb();
-  });
+		if( Voxelarium.Voxels.types[Number(field)] ) return;   // already have it locally
+		const t = unpackVoxelType( data );
+		if( !t ) return;
+		pending++;
+		attachWireTexture( t, done );      // always calls back exactly once
+	});
+	done();
 }
 
 
 function initialVoxelTypeLoad(cb,required) {
     console.log( "Loading initial voxels...")
     Voxelarium.Voxels.load( 254, ()=>{
-        var voxelTypes = {};
-        var n = 0;
-        Voxelarium.Voxels.types.forEach( (type)=>{
-            if( !type.ID ) return;
-            n++;
-            voxelTypes[ type.ID ] = { ID:type.ID, code: type.codeData, texture : type.textureData};
-        });
-	db.world.voxelInfo = { voxelTypes : voxelTypes, voxelTypeCount : n };
-
+        // Declarative: id, title, attributes, texture. See src/voxelWire.js for
+        // why the source-code form had to go -- and note it had to go NOW
+        // regardless of taste, because the loader imports the type files as
+        // modules instead of fetching their text, so `codeData` is always null
+        // and this would have shipped `code: null` to every client.
+        db.world.voxelInfo = packVoxelTypes( Voxelarium.Voxels.types );
         cb();
     }, required );
 }

@@ -1,13 +1,67 @@
-import {JSOX} from "../common/JSOX.js"
+import {JSOX} from "jsox"
 import {Voxelarium} from "./Voxelarium.core.js"
+// Also publishes Voxelarium.VoxelType, which is how the type files reach it:
+// they are fetched and eval'd rather than imported, so they have globals and
+// nothing else. See the loader below.
+import {VoxelType} from "./voxel.js"
 
 var XMLHttpRequest =  globalThis.XMLHttpRequest;
 
 const voxelEvents = {};
 
+// Attribute defaults now live where they belong: VoxelType.properties, the base
+// of the class chain (see src/voxel.js). mergedProperties() applies them to
+// every subclass for free. This function only has to fill them in for the
+// LEGACY object-literal form, which has no chain to inherit from.
+function legacyDefaults( properties ) {
+	const base = VoxelType.properties;
+	for( const key of Object.keys( base ) )
+		if( typeof properties[ key ] === "undefined" ) properties[ key ] = base[ key ];
+	return properties;
+}
+
+// A coercion rather than a default, so it runs for both forms and AFTER the
+// defaults: requireFoundation is a list, and one name is the common case, so a
+// bare string is accepted and wrapped. null is NOT an empty list -- [] would say
+// "accepts no footing at all", i.e. a thing that can never be placed.
+function coerceAttributes( properties ) {
+	if( typeof properties.requireFoundation === "string" )
+		properties.requireFoundation = [ properties.requireFoundation ];
+	return properties;
+}
+
 const voxels = {
 	types : [],
 	add( type, properties,reaction ) {
+			// A VoxelType subclass says everything the three arguments used to:
+			// static id / title / properties, and react() instead of the
+			// `reaction` function. Both forms are accepted while the 244 type
+			// files are being converted.
+			if( typeof type === "function" && type.prototype instanceof VoxelType ) {
+				const voxel = new type();
+				this[ voxel.name ] = voxel;
+				coerceAttributes( voxel.properties );
+
+				// Placed HERE, at its own declared id, instead of by the loader.
+				//
+				// The loader used to compute the slot -- and got it wrong once in
+				// each of its two code paths (`types[n]` with ten fetches in
+				// flight; see the note further down), which wrote voxels over each
+				// other and lost placed blocks on reload. The id is in the file
+				// now, so nobody downstream has to agree about what it is.
+				//
+				// A collision is a real data bug: two files claiming one id means
+				// one of them cannot be stored or restored at all.
+				const prior = this.types[ voxel.ID ];
+				if( prior && prior !== voxel )
+					console.error( "[voxels] id", voxel.ID, "claimed by both",
+						JSON.stringify( prior.name ), "and", JSON.stringify( voxel.name )
+						+ " - the first is now unreachable" );
+				this.types[ voxel.ID ] = voxel;
+
+				this.on( "new", voxel );
+				return voxel;
+			}
         	//this.types.push(
 			const voxelEvents = {};
 			const proto = {
@@ -20,7 +74,6 @@ const voxels = {
 				, textureCoords : {}
 				, image : null
 				, texture : null
-				, codeData : null
 				, textureData : null
 				, on(event,arg) {
 					if( "function" === typeof arg ) {
@@ -38,8 +91,7 @@ const voxels = {
 			}
 			this[type] = proto;
 
-			if( typeof properties.DrawInfo === "undefined" )
-				properties.DrawInfo = Voxelarium.ZVOXEL_DRAWINFO_DRAWFULLVOXELOPACITY;
+			coerceAttributes( legacyDefaults( properties ) );
 			this.on( "new", proto );
 			return this[type];
 	},
@@ -168,7 +220,6 @@ Voxelarium.Voxels.load = async function( m, cb, req ) {
 	//var xhrObj2 = new XMLHttpRequest();
 
 async function loadAVoxel( n ) {
-	let xhrObj;
 	if( (loading+loaded+1) > req ) {
 		// required means we can trigger the callback sooner than loading the full set...
 		if( loaded+1 > req ) {
@@ -186,191 +237,120 @@ async function loadAVoxel( n ) {
 		loadAVoxel( n+1 );
 	}
 
-		if (XMLHttpRequest) {
-
-			xhrObj = new XMLHttpRequest();
-			xhrObj.open('GET', `./src/voxels/voxel_${index}.js`);
-			xhrObj.responseType = "text";
-			//xhrObj.responseType = "text";
-			//xhrObj.response = "";
-			xhrObj.send(null);
-			xhrObj.onerror = (err) => {
-				//console.log( "require ", n );
-				//console.log( err );
-				loading--;
-				cb();
-				return;
-			};
-			xhrObj.onload = () => {
-				if (!xhrObj.status || xhrObj.status === 200) {
-					//console.log( "load ", n)
-					// types[index], not types[n] -- see the note in the native
-					// path below; the browser path has the identical bug.
-					Voxelarium.Voxels.types[index] = (eval(xhrObj.responseText));
-					var t = Voxelarium.Voxels.types[index];
-
-					t.codeData = xhrObj.responseText;
-					xhrObj = new XMLHttpRequest();
-					xhrObj.open('GET', `./src/voxels/images/voxel_${index}.png`);
-					xhrObj.responseType = "blob";
-					xhrObj.onerror = (err) => {
-						console.log("error:", err);
-						loadAVoxel(n + 1);
-					}
-					xhrObj.send(null);
-					xhrObj.onload = () => {
-						if (xhrObj.status === 200 && xhrObj.response.size > 0) {
-							(t.image = new Image());
-							var reader = new FileReader();
-							reader.onload = function (e) {
-
-								loading--;
-								loaded++;
-
-								t.image.src = t.textureData = e.target.result;
-
-								//						( t.image = new Image() ).src = 'data:image/png;base64,' + b64Response;
-
-								//t.textureData = xhrObj.responseText;
-								t.image.onerror = (err) => { console.log("image load error?", err) }
-								//console.log( t );
-								if (true || !t.image.width) {
-									t.image.onload = () => {
-										//console.log( "Waited until load to setup coords", t)
-										t.textureCoords = Voxelarium.TextureAtlas.add(t.image)
-										t.on("load", t);
-									}
-								} else {
-									//console.log( "don't have to delay load?")
-									//t.textureCoords = Voxelarium.TextureAtlas.add( t.image )
-								}
-								if (loading < 10 && (loading + loaded < loadList.length))
-									loadAVoxel(n + 1);
-								else if (loading === 0) {
-									if (cb) cb();
-									cb = null;
-								}
-							};
-							reader.readAsDataURL(xhrObj.response);
-						} else {
-
-							if (loading < 10 && (loading + loaded < loadList.length))
-								loadAVoxel(n + 1);
-							else if (loading === 0) {
-								if (cb) cb();
-								cb = null;
-							}
-						}
-					}
-				}
-				else {
-					//console.log( "All completed... out of loadables...")
-					if (cb)
-						cb();
-				}
-			}
-		} else {
-			const opts = {
-				hostname: location.hostname,
-				port: location.port,
-				method: "GET",
-				path: `/src/voxels/voxel_${index}.js`,
-				onReply(reply) {
-					//console.log("got frament so...", reply);
-
-					// types[index], NOT types[n]. `index` is the number in the
-					// filename we just fetched; `n` is the recursion counter,
-					// and with up to 10 requests in flight the two diverge
-					// immediately. Storing at [n] put voxels in the wrong slots
-					// where they overwrote each other -- ~500 voxels collapsed
-					// into 35 array entries, and most types were simply absent.
-					//
-					// That is not just cosmetic: a type missing from this array
-					// cannot be found by object identity when a sector is
-					// encoded, so placing it and saving wrote Void instead and
-					// the block vanished on reload. Index == voxel id is also
-					// what the sector codec stores, so these must line up.
-					Voxelarium.Voxels.types[index] = (eval(reply.content));
-					var t = Voxelarium.Voxels.types[index];
-
-					// eval returns undefined whenever the body is a statement
-					// rather than an expression -- and also when the fetch came
-					// back as a 404 body, an error page, or empty. Letting that
-					// through throws on the next line and kills the whole load
-					// chain, so one missing voxel costs you every voxel after
-					// it. Report which one and keep going.
-					if( !t ) {
-						console.error( "[voxels] voxel_" + index + ".js produced no type"
-							+ " (eval returned undefined); skipping. First bytes:",
-							JSON.stringify( String( reply?.content ?? "" ).slice( 0, 80 ) ) );
-						loading--;
-						loaded++;
-						if (loading < 10 && (loading + loaded < loadList.length))
-							loadAVoxel(n + 1);
-						else if (loading === 0) {
-							if (cb) cb();
-							cb = null;
-						}
-						return;
-					}
-
-					t.codeData = reply.content;
-
-					http.get({
-						hostname: location.hostname,
-						port: location.port,
-						path: `/src/voxels/images/voxel_${index}.png`,
-						onReply(reply) {
-							// convert png to an image somehow....
-							loading--;
-							loaded++;
-							const img = sack.Image(reply.bytes)
-							//console.log("got a png, now what?", loading, loaded, n, img.width, img.height);
-							// Keep the decoded image on the type, not just its atlas
-							// coords. The browser path does this implicitly because it
-							// builds t.image as an <img> and hands THAT to the atlas;
-							// here the decode produces a local, so without this the
-							// type has coords but no .image -- and every consumer gates
-							// the textured path on `voxelType.image` being truthy
-							// (geometrybuffer.makeVoxCube, the basic mesher), so the
-							// cubes silently fall through to the untextured branch and
-							// render as edge-highlight outlines.
-							t.image = img;
-							try {
-								t.textureCoords = Voxelarium.TextureAtlas.add(img)
-								t.on("load", t);
-								if (loading < 10 && (loading + loaded < loadList.length))
-									loadAVoxel(n + 1);
-								else if (loading === 0) {
-									if (cb) cb();
-									cb = null;
-								}
-							}catch(err) {
-								// This catch is why a broken atlas looks like "no textures"
-								// instead of an error: the voxel keeps going without
-								// textureCoords, so its faces get use_texture=false and
-								// render as the modulous edge highlight.
-								console.error( "[voxels] atlas add FAILED for voxel_" + index
-									+ " - this voxel will render untextured:", err.message,
-									"| atlas inited:", !!Voxelarium.TextureAtlas.canvas );
-								if (loading < 10 && (loading + loaded < loadList.length))
-									loadAVoxel(n + 1);
-								else if (loading === 0) {
-									if (cb) cb();
-									cb = null;
-								}
-							}
-						}
-					});
-
-
-				}
-			};
-			//console.log("trying to request...", opts);
-			http.get(opts);
-
-
+	// Every exit from here shares this tail: hand the slot back, then either
+	// start the next fetch or, if this was the last one in flight, fire the
+	// callback. It was written out five times with differences between the
+	// copies -- two of them forgot the `loading--`, which leaks the in-flight
+	// count: a voxel with no PNG left `loading` permanently above zero, so the
+	// completion callback could only ever fire through the `req` early-trigger
+	// above. The arithmetic is unchanged by fixing it, since this moves one
+	// count from `loading` to `loaded` and `index` is the sum of the two.
+	function next() {
+		loading--;
+		loaded++;
+		if( loading < 10 && (loading + loaded < loadList.length) )
+			loadAVoxel( n + 1 );
+		else if( loading === 0 ) {
+			if( cb ) cb();
+			cb = null;
 		}
+	}
+
+	// The type files are MODULES now, not text to eval.
+	//
+	// They used to be fetched and eval'd -- over XHR in the browser, over sack's
+	// HTTP client under sack-gui -- which cost three things: two hand-maintained
+	// copies of the same load sequence, a type whose array slot was computed by
+	// the loader rather than declared by the file, and arbitrary code executed
+	// from whatever answered the request. import() replaces all three. One line,
+	// both paths, and the file registers itself: Voxels.add() places it at its
+	// own `static id`.
+	//
+	// Relative dynamic import already works on both paths -- inventory.jsox and
+	// meshLayer.jsox are loaded exactly this way, under sack-gui too, through
+	// sack.vfs's import hook.
+	//
+	// The files still read `Voxelarium` and `THREE` as globals, as they did when
+	// they were eval'd. Voxelarium is published here rather than left to
+	// whichever entry point ran first: Voxelarium-single-view.js and
+	// -dual-view.js set only `window.Voxelarium`.
+	globalThis.Voxelarium ??= Voxelarium;
+	let t;
+	try {
+		await import( `./voxels/voxel_${index}.js` );
+		t = Voxelarium.Voxels.types[ index ];
+		// Imported, but nothing landed in the slot -- the file's `static id`
+		// disagrees with its own filename. Not cosmetic: index == voxel id is
+		// what the sector codec writes, so a type at the wrong index cannot be
+		// stored or restored.
+		if( !t ) throw new Error( "registered no type at index " + index
+			+ " (does its static id match the filename?)" );
+	} catch( err ) {
+		// One bad voxel must not cost every voxel after it. The eval path threw
+		// on the line after, which killed the whole load chain.
+		console.error( "[voxels] voxel_" + index + ".js did not load:", err.message );
+		next();
+		return;
+	}
+
+	if (XMLHttpRequest) {
+		const xhrObj = new XMLHttpRequest();
+		xhrObj.open('GET', `./src/voxels/images/voxel_${index}.png`);
+		xhrObj.responseType = "blob";
+		xhrObj.onerror = (err) => {
+			console.log( "[voxels] voxel_" + index + ".png failed:", err );
+			next();
+		}
+		xhrObj.onload = () => {
+			if (!(xhrObj.status === 200 && xhrObj.response.size > 0)) { next(); return; }
+			t.image = new Image();
+			const reader = new FileReader();
+			reader.onload = ( e ) => {
+				t.image.src = t.textureData = e.target.result;
+				t.image.onerror = (err) => { console.log("image load error?", err) }
+				// Wait for the decode before adding to the atlas: the <img> has
+				// no width until then, and the atlas needs its size.
+				t.image.onload = () => {
+					t.textureCoords = Voxelarium.TextureAtlas.add(t.image)
+					t.on("load", t);
+				}
+				next();
+			};
+			reader.readAsDataURL(xhrObj.response);
+		}
+		xhrObj.send(null);
+	} else {
+		http.get({
+			hostname: location.hostname,
+			port: location.port,
+			path: `/src/voxels/images/voxel_${index}.png`,
+			onReply(reply) {
+				const img = sack.Image(reply.bytes)
+				// Keep the decoded image on the type, not just its atlas coords.
+				// The browser path does this implicitly because it builds t.image
+				// as an <img> and hands THAT to the atlas; here the decode
+				// produces a local, so without this the type has coords but no
+				// .image -- and every consumer gates the textured path on
+				// `voxelType.image` being truthy (geometrybuffer.makeVoxCube, the
+				// basic mesher), so the cubes silently fall through to the
+				// untextured branch and render as edge-highlight outlines.
+				t.image = img;
+				try {
+					t.textureCoords = Voxelarium.TextureAtlas.add(img)
+					t.on("load", t);
+				} catch( err ) {
+					// This catch is why a broken atlas looks like "no textures"
+					// instead of an error: the voxel keeps going without
+					// textureCoords, so its faces get use_texture=false and
+					// render as the modulous edge highlight.
+					console.error( "[voxels] atlas add FAILED for voxel_" + index
+						+ " - this voxel will render untextured:", err.message,
+						"| atlas inited:", !!Voxelarium.TextureAtlas.canvas );
+				}
+				next();
+			}
+		});
+	}
 		//require( `./voxels/voxel_${n}.js` )
 	}
 }

@@ -1,4 +1,7 @@
-Voxelarium.Voxels.add( "Acid Gaz", {
+Voxelarium.Voxels.add( class AcidGaz extends Voxelarium.VoxelType {
+static id = 89;
+static title = "Acid Gaz";
+static properties = {
 rigid : true,
 Draw_TransparentRendering:1,
 Draw_FullVoxelOpacity:0,
@@ -10,5 +13,6 @@ FrictionCoef:50.0,
 BvProp_CombinableWith_GreenAcid : 0,
 BvProp_CanBeReplacedBy_MustardGaz : 0,
 Documentation_PageNum : 1264
+};
 }
 )

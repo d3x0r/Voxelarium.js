@@ -1,4 +1,7 @@
-Voxelarium.Voxels.add( "Red Liquid", {
+Voxelarium.Voxels.add( class RedLiquid extends Voxelarium.VoxelType {
+static id = 202;
+static title = "Red Liquid";
+static properties = {
 rigid : true,
 Draw_TransparentRendering:1,
 Draw_FullVoxelOpacity:0,
@@ -16,5 +19,6 @@ BvProp_Loadable_ByLoader_L1 : 0,
 Documentation_PageNum : 1460,
 BvProp_Harming:1,
 HarmingLifePointsPerSecond:500.0,
+};
 }
 )

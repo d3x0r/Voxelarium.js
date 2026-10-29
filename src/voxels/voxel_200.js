@@ -1,9 +1,13 @@
-Voxelarium.Voxels.add( "Friend Voxel", {
+Voxelarium.Voxels.add( class FriendVoxel extends Voxelarium.VoxelType {
+static id = 200;
+static title = "Friend Voxel";
+static properties = {
 rigid : true,
 Draw_FullVoxelOpacity:1,
 MiningHardness : 2000,
 MiningType:2,
 BvProp_Active:1,
 Documentation_PageNum : 1459,
+};
 }
 )

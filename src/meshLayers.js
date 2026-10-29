@@ -14,7 +14,13 @@ import { Voxelarium } from "./Voxelarium.core.js"
 //     triangulates differently depending on where it sits -- a machine would
 //     change shape by being moved one voxel.
 
-export const LAYER = { cube: "cube", iso: "iso" };
+// A third value, `shape`, is neither mesher's.
+//
+// Both predicates test for THEIR OWN layer -- isCubeLayer asks "is this cube?",
+// isIsoLayer asks "is this iso?" -- so a type that is neither is skipped by
+// both without either needing to know the value exists. That is what makes a
+// declared mesh pre-empt `rigid` rather than compete with it.
+export const LAYER = { cube: "cube", iso: "iso", shape: "shape" };
 
 // The table is data, not code, and it loads asynchronously -- while meshing is
 // synchronous and may start first. Until it arrives every type answers "cube"
@@ -66,8 +72,14 @@ export function setMeshLayerTable( table ) {
 //
 // Read lazily for the reason given in Voxelarium.db.js: Settings is assigned in
 // the body of Voxelarium.js, strictly after every module it imports.
+// It does NOT wait for meshLayer.jsox any more. It used to, back when the table
+// was the only thing that knew a type's layer -- routing before it arrived would
+// have sent terrain to a mesher that was not running. Every type now declares
+// `rigid` itself (all 244 of them), so the table decides nothing, and gating on
+// it was a live bug: the import's catch path leaves tableLoaded false forever, so
+// a missing or malformed table silently disabled smooth mode altogether instead
+// of just losing a fallback nothing reaches.
 export function multiMesh() {
-	if( !tableLoaded ) return false;
 	return !!( Voxelarium.Settings?.smooth_mesh
 		?? ( globalThis.process?.env?.VOX_SMOOTH === "1" ) );
 }
@@ -105,6 +117,9 @@ function indexOf( type ) {
 function declaredLayer( type ) {
 	const props = type?.properties;
 	if( !props ) return null;
+	// A mesh of its own pre-empts rigid. `rigid : true` is the shorthand for
+	// "a cube", so a type naming an actual shape has simply said more.
+	if( props.shape ) return LAYER.shape;
 	if( typeof props.rigid === "boolean" ) return props.rigid ? LAYER.cube : LAYER.iso;
 	const s = props.MeshLayer;
 	return ( s === LAYER.cube || s === LAYER.iso ) ? s : null;

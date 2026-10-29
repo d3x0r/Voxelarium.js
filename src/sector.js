@@ -4,7 +4,7 @@ import  "./packedboolarray.js"
 import "./modtracker.js"
 import {BitStream} from "./bitstream.js"
 import {Voxelarium} from "./Voxelarium.core.js"
-import { JSOX } from "../common/JSOX.js";
+import { JSOX } from "jsox";
 import {makeVoxelRef} from "./voxelRef.js";
 
 export class Sector {
