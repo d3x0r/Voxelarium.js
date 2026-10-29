@@ -982,8 +982,20 @@ class Db  {
 				console.log( "not saving sector: no world assigned yet" );
 				return;
 			}
-			if( !db.websocket?.storeSector ) return;
-			if( !sector.cluster?.id ) return;      // ephemeral cluster, nothing to persist
+			// Both of these used to return in silence, which is how "the edit
+			// did not save and nothing said why" happens. They are legitimate
+			// -- a socket that has not shipped its methods yet, a cluster with
+			// no identity to file a sector under -- but they are not nothing.
+			if( !db.websocket?.storeSector ) {
+				console.log( "not saving sector: socket has no storeSector yet" );
+				return;
+			}
+			if( !sector.cluster?.id ) {
+				console.log( "not saving sector",
+					sector.pos.x+","+sector.pos.y+","+sector.pos.z,
+					"- its cluster has no id (ephemeral), nothing to persist" );
+				return;
+			}
 			if( sector.unresolvedTypes ) {
 				// Saving now would write Void over voxels whose types simply
 				// have not downloaded yet -- destroying blocks that are safely

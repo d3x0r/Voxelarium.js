@@ -9,7 +9,12 @@ import { isCubeType } from "../src/meshLayers.js"
 //
 // Rigid types ignore all of this: a machine is placed or it is not, there is no
 // three-quarters of a conveyor, so they act once on the press.
-const MASS_RATE = 2.0;
+//
+// This is now also the rate the SURFACE moves, in voxels per second, because a
+// step is applied to both cells straddling it -- see applyStep. It used to be
+// 2.0 for the same ~1 voxel/second, when a step went to one cell and had to
+// cross the full +1..-1 range to clear it.
+const MASS_RATE = 1.0;
 
 // Edits are applied at most this often, not once per frame. A frame is ~16ms
 // and each application re-meshes the sector, which is far more work than the
@@ -20,6 +25,18 @@ const APPLY_MS = 40;
 // foreground, a GC pause) erodes at most this much in one go rather than
 // swallowing a whole voxel from one stutter.
 const MAX_STEP = 0.34;
+
+// How often edited sectors are persisted. Deliberately not per application and
+// not per stroke: the same cadence the presence update runs at (Db.animate,
+// about twice a second), which is already the rate this client tells the server
+// anything about where the player is and what it wants streamed.
+//
+// Per stroke was wrong in both directions. A stroke that is never released --
+// the tab hidden mid-dig, requestAnimationFrame paused, the window closed --
+// left the whole hole unsaved, and a stroke that wandered across a sector
+// boundary saved nothing until it ended. Saving is a sector payload on the
+// wire, so it does not want to be instant; it wants a bound, which is this.
+const FLUSH_MS = 500;
 
 
 export const casting = {
@@ -122,37 +139,44 @@ function controls( object, domElement ) {
 	}
 	scope.priorMouseOver = null;
 
-	// Which buttons are down, when each last applied, and the sectors this
-	// stroke has touched. A stroke is one press-to-release, and it is the unit
-	// that gets SAVED -- see releaseStroke.
+	// Which buttons are down, when each last applied, and which sectors have
+	// been edited but not yet written back. The dirty set outlives the stroke --
+	// see FLUSH_MS.
 	scope.held = {};
 	scope.pendingDown = [];
 	scope.lastApply = {};
-	scope.strokeSectors = new Set();
+	scope.dirtySectors = new Set();
+	scope.lastFlush = 0;
 
 	// What this button is pointing at, and how it would be edited.
 	//
 	// Placing uses the empty cell in front of the surface and the type held in
 	// the inventory. Removing uses the solid cell itself and the type that is
 	// THERE -- mining rock must not depend on what you happen to be holding.
+	// `other` is the cell on the far side of the surface from the named one. The
+	// pair is always {currentVoxel, currentAddVoxel} -- the ray's solid hit and
+	// the empty cell in front of it -- and only which of the two the stroke is
+	// NAMED for changes with the button. See applyStep for why both matter.
 	function strokeTarget( button ) {
 		if( button === 0 ) {
 			const type = scope.currentAddType;
 			const ref = Voxelarium.selector.currentAddVoxel;
 			if( !type || !ref || !ref.sector ) return null;
-			return { ref, type, rigid : isCubeType( type ), sign : 1 };
+			return { ref, other : Voxelarium.selector.currentVoxel,
+				type, rigid : isCubeType( type ), sign : 1 };
 		}
 		if( button === 2 ) {
 			const ref = Voxelarium.selector.currentVoxel;
 			if( !ref || !ref.sector ) return null;
 			const have = ref.sector.data.data[ ref.sector.getOffset( ref.x, ref.y, ref.z ) ];
-			return { ref, type : have, rigid : !have || isCubeType( have ), sign : -1 };
+			return { ref, other : Voxelarium.selector.currentAddVoxel,
+				type : have, rigid : !have || isCubeType( have ), sign : -1 };
 		}
 		return null;
 	}
 
 	function touched( sector ) {
-		scope.strokeSectors.add( sector );
+		scope.dirtySectors.add( sector );
 		Voxelarium.remeshSector( sector );
 	}
 
@@ -161,6 +185,46 @@ function controls( object, domElement ) {
 		if( t.sign > 0 ) t.ref.sector.setCube( t.ref.x, t.ref.y, t.ref.z, t.type );
 		else             t.ref.sector.setCube( t.ref.x, t.ref.y, t.ref.z, Voxelarium.Voxels.Void );
 		touched( t.ref.sector );
+	}
+
+	// One cell's density, moved by `delta`. Returns whether anything changed, so
+	// a clamped cell does not pay for a remesh.
+	function editCell( ref, delta, type ) {
+		const s = ref?.sector;
+		if( !s ) return false;
+		const off = s.getOffset( ref.x, ref.y, ref.z );
+		const have = s.data.data[ off ];
+		// A rigid block is all-or-nothing; its density is not a dial. It is the
+		// companion cell that needs this guard -- the named one is checked by
+		// strokeTarget -- or digging smooth terrain next to a machine would
+		// quietly shave the machine.
+		if( have && isCubeType( have ) ) return false;
+		const before = s.data.mass[ off ];
+		const after = s.addMass( ref.x, ref.y, ref.z, delta, type );
+		if( after === before ) return false;
+		touched( s );
+		return true;
+	}
+
+	// One step of a stroke, moved on BOTH cells that straddle the surface.
+	//
+	// The isosurface puts its crossing between two samples at |a|/(|a|+|b|), so
+	// where the surface sits depends on the RATIO of the two densities, not on
+	// either one alone. Edit one cell and that ratio goes slack: dig a voxel just
+	// past zero and it sits at -0.001 while the cell behind it still reads +1, so
+	// the crossing is pinned at the emptied voxel's centre and stays there for
+	// the whole next second of digging -- a full unit of work that moves the
+	// surface about 1% of a cell, and then jumps it when the second voxel
+	// crosses zero too. That is the lag: not a slow brush, a stalled ratio.
+	//
+	// Moving both by the same step keeps them summing to a constant, which makes
+	// |a|/(|a|+|b|) linear in the step and the surface creep at a steady rate
+	// through the cell and out the far side. The emptied cell runs down to -1 as
+	// the one behind it comes down from +1, and each clamps when it arrives, so
+	// the pair hands off to the next pair with nothing left over.
+	function applyStep( t, step ) {
+		editCell( t.ref, t.sign * step, t.type );
+		editCell( t.other, t.sign * step, t.type );
 	}
 
 	// Continuous density change for as long as the button is held.
@@ -174,22 +238,23 @@ function controls( object, domElement ) {
 			scope.lastApply[ button ] = nowMs;
 			let step = MASS_RATE * ( since / 1000 );
 			if( step > MAX_STEP ) step = MAX_STEP;
-			t.ref.sector.addMass( t.ref.x, t.ref.y, t.ref.z, t.sign * step, t.type );
-			touched( t.ref.sector );
+			applyStep( t, step );
 		}
 	}
 
-	// Save once per stroke, not once per application.
+	// Write back every sector that has been edited since the last flush.
 	//
 	// Storing sends the sector's whole voxel and density payload, and an
-	// application happens 25 times a second: saving each one would put the
-	// entire sector on the wire 25 times for one hole. The edits are already
-	// visible locally; what the release adds is persistence.
-	function releaseStroke() {
-		if( !scope.strokeSectors.size ) return;
-		for( const sector of scope.strokeSectors )
+	// application happens 25 times a second, so this cannot run per edit: one
+	// hole would put the sector on the wire 25 times. The edits are already
+	// visible locally -- what a flush adds is persistence, and it is a set, so
+	// a sector edited 40 times between flushes is still one message.
+	function flushSectors( nowMs ) {
+		scope.lastFlush = nowMs;
+		if( !scope.dirtySectors.size ) return;
+		for( const sector of scope.dirtySectors )
 			Voxelarium.db.world.storeSector( sector );
-		scope.strokeSectors.clear();
+		scope.dirtySectors.clear();
 	}
 
 	this.update = function() {
@@ -308,10 +373,14 @@ function controls( object, domElement ) {
 			scope.pendingDown.length = 0;
 		}
 
-		// Persist once the stroke is over, wherever it ended -- including a
-		// release while pointing at nothing, which never reaches the hit-test
-		// branch above.
-		if( !scope.held[ 0 ] && !scope.held[ 2 ] ) releaseStroke();
+		// Persist on the tick, and again the moment the stroke ends wherever it
+		// ended -- including a release while pointing at nothing, which never
+		// reaches the hit-test branch above. The release is not what makes the
+		// edit durable any more, only what stops it waiting.
+		const idle = !scope.held[ 0 ] && !scope.held[ 2 ];
+		if( scope.dirtySectors.size
+		 && ( idle || nowMs - scope.lastFlush >= FLUSH_MS ) )
+			flushSectors( nowMs );
 	}
 
 function mouseEvent( x, y, b, down ) {
