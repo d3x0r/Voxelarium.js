@@ -1,30 +1,25 @@
 import THREE from "../three.loader.js"
 import { isCubeType } from "../src/meshLayers.js"
 
-// Analog editing: density per SECOND while the button is held.
-//
-// A rate rather than a per-click step, because digging is a continuous thing --
-// you hold the button and material goes away, and how much went away is how
-// long you held it. At 2.0 a voxel clears in half a second.
+// Analog editing: how far the SURFACE moves per second while the button is
+// held, in voxels. Not a density per second -- see applyStep. A rate rather
+// than a per-click step, because digging is a continuous thing: you hold the
+// button and material goes away, and how much went away is how long you held
+// it.
 //
 // Rigid types ignore all of this: a machine is placed or it is not, there is no
 // three-quarters of a conveyor, so they act once on the press.
-//
-// This is now also the rate the SURFACE moves, in voxels per second, because a
-// step is applied to both cells straddling it -- see applyStep. It used to be
-// 2.0 for the same ~1 voxel/second, when a step went to one cell and had to
-// cross the full +1..-1 range to clear it.
-const MASS_RATE = 1.0;
+const SURFACE_RATE = 1.0;
 
 // Edits are applied at most this often, not once per frame. A frame is ~16ms
 // and each application re-meshes the sector, which is far more work than the
 // result can show.
 const APPLY_MS = 40;
 
-// Cap on a single application, so a long frame gap (a tab coming back to the
-// foreground, a GC pause) erodes at most this much in one go rather than
-// swallowing a whole voxel from one stutter.
-const MAX_STEP = 0.34;
+// Cap on a single application, in voxels of surface movement, so a long frame
+// gap (a tab coming back to the foreground, a GC pause) advances at most this
+// far in one go rather than swallowing a whole voxel from one stutter.
+const MAX_ADVANCE = 0.34;
 
 // How often edited sectors are persisted. Deliberately not per application and
 // not per stroke: the same cadence the presence update runs at (Db.animate,
@@ -187,6 +182,19 @@ function controls( object, domElement ) {
 		touched( t.ref.sector );
 	}
 
+	// The density addMass would start from. A stored 0 means "never written,
+	// derive from the type" -- the same convention the mesher and the save path
+	// use -- so it has to be resolved before it can be used as a sample.
+	function density( ref ) {
+		const s = ref?.sector;
+		if( !s ) return null;
+		const off = s.getOffset( ref.x, ref.y, ref.z );
+		const m = s.data.mass[ off ];
+		if( m ) return m;
+		const have = s.data.data[ off ];
+		return ( have && have !== Voxelarium.Voxels.types[ 0 ] ) ? 1 : -1;
+	}
+
 	// One cell's density, moved by `delta`. Returns whether anything changed, so
 	// a clamped cell does not pay for a remesh.
 	function editCell( ref, delta, type ) {
@@ -206,28 +214,50 @@ function controls( object, domElement ) {
 		return true;
 	}
 
-	// One step of a stroke, moved on BOTH cells that straddle the surface.
+	// Move the surface by `cells` voxels. What a brush moves is the ZERO, not a
+	// density, and not a ratio -- generated terrain already has both sides of
+	// its surface in ratio, which is what makes it smooth in the first place.
 	//
-	// The isosurface puts its crossing between two samples at |a|/(|a|+|b|), so
-	// where the surface sits depends on the RATIO of the two densities, not on
-	// either one alone. Edit one cell and that ratio goes slack: dig a voxel just
-	// past zero and it sits at -0.001 while the cell behind it still reads +1, so
-	// the crossing is pinned at the emptied voxel's centre and stays there for
-	// the whole next second of digging -- a full unit of work that moves the
-	// surface about 1% of a cell, and then jumps it when the second voxel
-	// crosses zero too. That is the lag: not a slow brush, a stalled ratio.
+	// The crossing between two samples sits at a/(a-b) of the way from the solid
+	// one, so with the pair at positions 0 and 1 and both moved by s, it travels
+	// s/(a-b): the displacement per unit of density is set by (a-b), the local
+	// gradient, and that is whatever the generator left here. A near-tangent
+	// surface has a shallow gradient and almost no density to remove before its
+	// zero has crossed a whole cell; a hard +1/-1 face has a gradient of 2 and
+	// takes twice as much as the gradient-1 case. So a fixed density step moves
+	// the surface at a speed that depends on the terrain it is pointed at.
+	// Scaling the step by the measured gradient is what makes the rate mean
+	// voxels per second anywhere.
 	//
-	// Moving both by the same step keeps them summing to a constant, which makes
-	// |a|/(|a|+|b|) linear in the step and the surface creep at a steady rate
-	// through the cell and out the far side. The emptied cell runs down to -1 as
-	// the one behind it comes down from +1, and each clamps when it arrives, so
-	// the pair hands off to the next pair with nothing left over.
-	function applyStep( t, step ) {
-		editCell( t.ref, t.sign * step, t.type );
-		editCell( t.other, t.sign * step, t.type );
+	// Both cells, and not one, because the other half of this is a stall: edit a
+	// single cell and the pair goes out of ratio -- dig a voxel just past zero
+	// and it sits at -0.001 while the cell behind it still reads +1, so the
+	// crossing is pinned at the emptied voxel's centre and stays there for the
+	// whole next voxel's worth of digging, then jumps a full cell when that one
+	// crosses zero too. Moving both keeps (a-b) constant across the step, so the
+	// advance stays what was asked for, and each cell clamps as it arrives at
+	// its bound so the pair hands off to the next pair with nothing left over.
+	function applyStep( t, cells ) {
+		const a = density( t.ref ), b = density( t.other );
+		// A sign-changing pair cannot really have a zero gradient. If it reads
+		// that way -- an unwritten cell, a rigid neighbour skipped below -- fall
+		// back to the gradient of a hard face, which is the largest it can be,
+		// so the step is bounded rather than divided by nearly nothing.
+		const grad = Math.abs( ( a ?? 1 ) - ( b ?? -1 ) );
+		const g = grad > 1e-4 ? grad : 2;
+		// Never carry the named cell PAST its own zero in one application. Doing
+		// so spends the rest of the step at this pair's gradient while the
+		// surface has already moved on to the next pair, which has a different
+		// one -- measured at 3.6x the requested advance on the application where
+		// the handoff happens. Stopping at the zero costs at most one
+		// application's worth of movement, once per cell, and the next one gets
+		// the new pair from the ray cast with its real gradient.
+		const s = Math.min( cells * g, Math.abs( a ?? 1 ) );
+		editCell( t.ref, t.sign * s, t.type );
+		editCell( t.other, t.sign * s, t.type );
 	}
 
-	// Continuous density change for as long as the button is held.
+	// Continuous surface movement for as long as the button is held.
 	function applyHeld( nowMs ) {
 		for( const button of [ 0, 2 ] ) {
 			if( !scope.held[ button ] ) continue;
@@ -236,9 +266,9 @@ function controls( object, domElement ) {
 			const since = nowMs - ( scope.lastApply[ button ] || 0 );
 			if( since < APPLY_MS ) continue;
 			scope.lastApply[ button ] = nowMs;
-			let step = MASS_RATE * ( since / 1000 );
-			if( step > MAX_STEP ) step = MAX_STEP;
-			applyStep( t, step );
+			let cells = SURFACE_RATE * ( since / 1000 );
+			if( cells > MAX_ADVANCE ) cells = MAX_ADVANCE;
+			applyStep( t, cells );
 		}
 	}
 
