@@ -1,13 +1,25 @@
 import THREE from "../three.loader.js"
 import { isCubeType } from "../src/meshLayers.js"
 
-// How much density one click moves, for a type the isosurface meshes.
+// Analog editing: density per SECOND while the button is held.
 //
-// Four clicks to clear a voxel or fill an empty one, and the surface moves
-// about a quarter of a cell each time instead of jumping a whole block. Rigid
-// types ignore this entirely: a machine is placed or it is not, there is no
-// three-quarters of a conveyor.
-const MASS_STEP = 0.25;
+// A rate rather than a per-click step, because digging is a continuous thing --
+// you hold the button and material goes away, and how much went away is how
+// long you held it. At 2.0 a voxel clears in half a second.
+//
+// Rigid types ignore all of this: a machine is placed or it is not, there is no
+// three-quarters of a conveyor, so they act once on the press.
+const MASS_RATE = 2.0;
+
+// Edits are applied at most this often, not once per frame. A frame is ~16ms
+// and each application re-meshes the sector, which is far more work than the
+// result can show.
+const APPLY_MS = 40;
+
+// Cap on a single application, so a long frame gap (a tab coming back to the
+// foreground, a GC pause) erodes at most this much in one go rather than
+// swallowing a whole voxel from one stutter.
+const MAX_STEP = 0.34;
 
 
 export const casting = {
@@ -109,10 +121,103 @@ function controls( object, domElement ) {
 			scope.mouseRay.o.copy( camera.matrix.origin );
 	}
 	scope.priorMouseOver = null;
+
+	// Which buttons are down, when each last applied, and the sectors this
+	// stroke has touched. A stroke is one press-to-release, and it is the unit
+	// that gets SAVED -- see releaseStroke.
+	scope.held = {};
+	scope.pendingDown = [];
+	scope.lastApply = {};
+	scope.strokeSectors = new Set();
+
+	// What this button is pointing at, and how it would be edited.
+	//
+	// Placing uses the empty cell in front of the surface and the type held in
+	// the inventory. Removing uses the solid cell itself and the type that is
+	// THERE -- mining rock must not depend on what you happen to be holding.
+	function strokeTarget( button ) {
+		if( button === 0 ) {
+			const type = scope.currentAddType;
+			const ref = Voxelarium.selector.currentAddVoxel;
+			if( !type || !ref || !ref.sector ) return null;
+			return { ref, type, rigid : isCubeType( type ), sign : 1 };
+		}
+		if( button === 2 ) {
+			const ref = Voxelarium.selector.currentVoxel;
+			if( !ref || !ref.sector ) return null;
+			const have = ref.sector.data.data[ ref.sector.getOffset( ref.x, ref.y, ref.z ) ];
+			return { ref, type : have, rigid : !have || isCubeType( have ), sign : -1 };
+		}
+		return null;
+	}
+
+	function touched( sector ) {
+		scope.strokeSectors.add( sector );
+		Voxelarium.remeshSector( sector );
+	}
+
+	// A whole cube, on the press. Rigid types only.
+	function wholeBlock( t ) {
+		if( t.sign > 0 ) t.ref.sector.setCube( t.ref.x, t.ref.y, t.ref.z, t.type );
+		else             t.ref.sector.setCube( t.ref.x, t.ref.y, t.ref.z, Voxelarium.Voxels.Void );
+		touched( t.ref.sector );
+	}
+
+	// Continuous density change for as long as the button is held.
+	function applyHeld( nowMs ) {
+		for( const button of [ 0, 2 ] ) {
+			if( !scope.held[ button ] ) continue;
+			const t = strokeTarget( button );
+			if( !t || t.rigid ) continue;          // rigid already acted on the press
+			const since = nowMs - ( scope.lastApply[ button ] || 0 );
+			if( since < APPLY_MS ) continue;
+			scope.lastApply[ button ] = nowMs;
+			let step = MASS_RATE * ( since / 1000 );
+			if( step > MAX_STEP ) step = MAX_STEP;
+			t.ref.sector.addMass( t.ref.x, t.ref.y, t.ref.z, t.sign * step, t.type );
+			touched( t.ref.sector );
+		}
+	}
+
+	// Save once per stroke, not once per application.
+	//
+	// Storing sends the sector's whole voxel and density payload, and an
+	// application happens 25 times a second: saving each one would put the
+	// entire sector on the wire 25 times for one hole. The edits are already
+	// visible locally; what the release adds is persistence.
+	function releaseStroke() {
+		if( !scope.strokeSectors.size ) return;
+		for( const sector of scope.strokeSectors )
+			Voxelarium.db.world.storeSector( sector );
+		scope.strokeSectors.clear();
+	}
+
 	this.update = function() {
 		if( !scope.clusters )
 			return;
-		this.mouseClock.update( performance.now() );
+		const nowMs = performance.now();
+		this.mouseClock.update( nowMs );
+
+		// Drain the WHOLE queue, every frame, and do it here rather than inside
+		// the raycast hit test below.
+		//
+		// It used to take one event per frame and only when the ray hit
+		// something. Release the button while pointing at the sky and the
+		// mouse-up stayed in the queue -- so as far as this code was concerned
+		// the button was still down, and with a held-to-dig tool the next thing
+		// you looked at would start eroding on its own.
+		while( scope.mouseEvents && scope.mouseEvents.length ) {
+			const ev = scope.mouseEvents.shift();
+			if( ev.down ) {
+				scope.held[ ev.button ] = true;
+				// Act on the press without waiting out the interval, so a quick
+				// click still does something.
+				scope.lastApply[ ev.button ] = nowMs - APPLY_MS;
+				scope.pendingDown.push( ev.button );
+			} else {
+				scope.held[ ev.button ] = false;
+			}
+		}
 	if( Voxelarium.inventory && !Voxelarium.inventory.enabled ){
 
 				switch( scope.mode )
@@ -154,48 +259,6 @@ function controls( object, domElement ) {
 							}
 
 								//}
-					if( scope.mouseEvents ) {
-						var mEvent = scope.mouseEvents.shift();
-						if( mEvent ) {
-							if( mEvent.down ) {
-								if( mEvent.button === 0 && scope.currentAddType ) { // left
-									var ref = Voxelarium.selector.currentAddVoxel;
-									if( ref && ref.sector ){
-											// Rigid types are placed whole; anything the
-											// isosurface meshes is deposited a step at a time,
-											// so the surface grows toward the cell instead of
-											// a cube appearing in it.
-											if( isCubeType( scope.currentAddType ) )
-												ref.sector.setCube( ref.x, ref.y, ref.z, scope.currentAddType )
-											else
-												ref.sector.addMass( ref.x, ref.y, ref.z, MASS_STEP, scope.currentAddType )
-											// One call: inits face culling if the sector has
-											// never been meshed, rebuilds the cube mesh AND the
-											// isosurface, attaches scene nodes, and re-meshes
-											// neighbours whose faces this change affects.
-											Voxelarium.remeshSector( ref.sector );
-											Voxelarium.db.world.storeSector( ref.sector );
-									}
-
-								}
-								if( mEvent.button === 2 ) { // right
-									var ref = Voxelarium.selector.currentVoxel;
-									if( ref && ref.sector ){
-										// Removal follows what is THERE, not what is selected
-										// for placing: mining rock should not depend on which
-										// block the inventory happens to be holding.
-										const hit = ref.sector.getCube ? ref.sector.data.data[ ref.sector.getOffset( ref.x, ref.y, ref.z ) ] : null;
-										if( !hit || isCubeType( hit ) )
-											ref.sector.setCube( ref.x, ref.y, ref.z, Voxelarium.Voxels.Void )
-										else
-											ref.sector.addMass( ref.x, ref.y, ref.z, -MASS_STEP )
-										Voxelarium.remeshSector( ref.sector );
-										Voxelarium.db.world.storeSector( ref.sector );
-									}
-								}
-							}
-						}
-					}
 
 
 
@@ -205,9 +268,50 @@ function controls( object, domElement ) {
 												scope.priorMouseOver = null;
 												}
 							 }
+					 // Whether the ray is on something RIGHT NOW. The selector
+					 // keeps its last hit when the ray misses, so it cannot be
+					 // used to answer this.
+					 scope.hasTarget = !!result;
 					 break;
 			}
 		}
+
+		// Opening the inventory stops mouseEvent() queueing anything, so the
+		// release would never arrive and the button would read as held for the
+		// rest of the session. Treat the inventory opening as a release.
+		if( Voxelarium.inventory && Voxelarium.inventory.enabled ) {
+			scope.held[ 0 ] = scope.held[ 2 ] = false;
+			scope.pendingDown.length = 0;
+		}
+
+		// Edits are applied HERE, at the end of the frame, rather than inside
+		// the hit test above.
+		//
+		// A press that lands on nothing has to be DISCARDED. Consuming it only
+		// on a frame with a hit left it sitting in pendingDown: click at the
+		// sky, and the next thing you aimed at was dug without being clicked.
+		//
+		// wholeBlock/addMass go through touched(), which rebuilds the sector --
+		// face culling if it has never been meshed, the cube mesh AND the
+		// isosurface, scene nodes, and the neighbours whose faces this change
+		// affects.
+		if( scope.hasTarget ) {
+			// A press acts once, for a rigid type: a whole cube in or out. An
+			// analog type needs nothing here -- applyHeld covers it, and the
+			// press backdated lastApply so its first application lands now.
+			while( scope.pendingDown.length ) {
+				const t = strokeTarget( scope.pendingDown.shift() );
+				if( t && t.rigid ) wholeBlock( t );
+			}
+			applyHeld( nowMs );
+		} else {
+			scope.pendingDown.length = 0;
+		}
+
+		// Persist once the stroke is over, wherever it ended -- including a
+		// release while pointing at nothing, which never reaches the hit-test
+		// branch above.
+		if( !scope.held[ 0 ] && !scope.held[ 2 ] ) releaseStroke();
 	}
 
 function mouseEvent( x, y, b, down ) {
