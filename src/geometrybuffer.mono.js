@@ -34,25 +34,10 @@ Voxelarium.GeometryBufferMono = function () {
 		const face = opts.faceGradient;
 		const edge = opts.edgeGradient;
 
-		// The mono material is a node-material stub (geometrymaterial.mono.js:
-		// one colour uniform, and a TODO to port the real mono fragment). It has
-		// no `uniforms` map, so everything below -- written against the old GLSL
-		// ShaderMaterial -- threw on the first frame the front page drew.
-		//
-		// Drive what the stub actually has. One colour, so the EDGE gradient
-		// wins: this look is neon edges over a dark face, and several callers
-		// pass a face gradient that is flat black -- picking that one paints
-		// black text on a black background. The face/edge blend and in_Pow
-		// cannot be honoured until the fragment is ported, and pretending
-		// otherwise here would just hide that.
-		if( !this.material.uniforms ) {
-			const g = edge || face;
-			if( g && this.material.colorUniform ) {
-				const v = g.getValue();
-				this.material.colorUniform.value.setRGB( v.x, v.y, v.z );
-			}
-			return;
-		}
+		// `uniforms` here are TSL uniform() nodes (geometrymaterial.mono.js),
+		// not a GLSL ShaderMaterial's map -- but they take a .value the same
+		// way, so what follows is unchanged from when they were.
+		if( !this.material.uniforms ) return;
 
 		if( face ) {
 			if( priorFace !== face || face.changed() ) {

@@ -92,8 +92,15 @@ import ( "./Voxelarium.js" ).then ( (V)=>{
 			// three enumerates every GPUFeatureName and asks for all of them,
 			// which costs seconds.
 			const canvas = document.createElement( "canvas" );
-			const adapter = await navigator.gpu.requestAdapter( { powerPreference: 'high-performance' } );
-			const device = adapter && ( await adapter.requestDevice() );
+			const adapter = await navigator.gpu?.requestAdapter( { powerPreference: 'high-performance' } );
+			// Say so. A null adapter -- no WebGPU, or a host whose GPU instance
+			// has gone away -- otherwise renders as a black page with nothing in
+			// the console, which is indistinguishable from a scene bug.
+			if( !adapter )
+				throw new Error( navigator.gpu
+					? "no WebGPU adapter (requestAdapter returned null)"
+					: "this browser has no navigator.gpu" );
+			const device = await adapter.requestDevice();
 			renderer = new THREE.WebGPURenderer( { canvas, device, alpha : true } );
 			await renderer.init();
 			// 0.2 and not 1: each pass() clears with this colour and the passes
@@ -118,6 +125,16 @@ import ( "./Voxelarium.js" ).then ( (V)=>{
 			);
 
 			document.body.appendChild( renderer.domElement );
+
+			// A canvas is not focusable without a tabindex, so key events land
+			// on <body> instead -- and controls.js drops anything whose target
+			// is not the canvas. That is why TAB did not switch mouse mode here
+			// and pointer lock was never requested. Voxelarium-Editor.js does
+			// exactly this, which is why index2.html does not have the problem.
+			renderer.domElement.setAttribute( "tabindex", 1 );
+			renderer.domElement.addEventListener( "click",
+				() => renderer.domElement.focus() );
+			renderer.domElement.focus();
 
 			Voxelarium.controls.setDOM( renderer.domElement );
 

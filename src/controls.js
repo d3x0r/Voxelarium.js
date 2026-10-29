@@ -88,6 +88,12 @@ function controls( object, domElement ) {
 	}
 	this.lockTextEntry = function( cb ) {
 		lockInput = cb;
+		// Focus it ONCE, here, rather than on every keystroke as the forwarding
+		// path used to. A focus() per key is what made the caret jump around.
+		if( scope.nameEntryField ) {
+			scope.nameEntryField.focus();
+			wasAt = scope.nameEntryField.selectionStart;
+		}
                 setTimeout( checkCursor, 100 );
 	}
 	this.setMode = function(mode_){
@@ -193,19 +199,31 @@ function onTouchCancel(event) {
 				scope.setMouseRay( Voxelarium.camera, event );
 
 		}
+	// Whose keyboard is this?
+	//
+	// The old test was `event.target !== scope.domElement` -- the canvas, and
+	// nothing else. Two things break on that. A canvas is only focusable if it
+	// is given a tabindex, so on a page that does not set one every key event
+	// targets <body> and was thrown away: on the front page TAB never switched
+	// mouse mode and pointer lock was never requested. And while a name is
+	// being entered the hidden input MUST hold focus or it captures nothing, so
+	// it has to count as ours as well, or typing a name turns TAB off.
+	function ours( target ) {
+		return !target
+			|| target === scope.domElement
+			|| target === document.body
+			|| target === scope.nameEntryField;
+	}
+
 	function onKeyUp( event ) {
-		if( event.target && ( event.target !== scope.domElement  ) ){
-			return
-		}
+		if( !ours( event.target ) ) return;
 		if( event.keyCode === 9 ) {
 			tabDown = false;
 			event.preventDefault();
 		}
 		else if( mode === 0 && lockInput ) {
-			const ev = new KeyboardEvent( event );
-			scope.nameEntryField.focus();
-			scope.nameEntryField.dispatchEvent( ev );
-                        
+			// The field has focus and the browser is already delivering this
+			// key to it. See the note in onKeyDown for what used to be here.
 			return;
 		}
 		else switch( mode ) {
@@ -222,9 +240,7 @@ function onTouchCancel(event) {
 
 	function onKeyDown( event ) {
 		//console.log( "key Down:", event, event.target, scope.domElement );
-		if( event.target && ( event.target !== scope.domElement ) ){
-			return
-		}
+		if( !ours( event.target ) ) return;
 
 		if( event.keyCode === 82 && event.ctrlKey ) {
 			return;
@@ -248,17 +264,27 @@ function onTouchCancel(event) {
 			}
 						event.preventDefault();
 		} else if( event.keyCode === 13 ) {
-           	Voxelarium.db.player.setName( scope.nameEntryField.value );
+			if( scope.nameEntryField )
+				Voxelarium.db.player.setName( scope.nameEntryField.value );
 			if( lockInput ) {
 				lockInput( null, -1 );
 			}
 			lockInput = null;
+			// Hand the keyboard back to the game, or the next keystroke still
+			// goes into the field nobody is looking at any more.
+			if( scope.domElement?.focus ) scope.domElement.focus();
 		} else {
 
 			if( mode === 0 && lockInput ) {
-				const ev = new KeyboardEvent( event );
-				scope.nameEntryField.focus();
-				scope.nameEntryField.dispatchEvent( ev );
+				// Let it through to the field, which has focus.
+				//
+				// What used to be here -- new KeyboardEvent( event ), focus(),
+				// dispatchEvent -- could not have worked: KeyboardEvent's
+				// constructor takes (type, init), so `new KeyboardEvent( event )`
+				// built an event whose TYPE was the stringified event and which
+				// carried no key at all. Dispatching it did nothing; the one
+				// effect of the branch was to swallow the real key on its way
+				// past, and to yank focus on every keystroke.
 				return;
 			}
 
