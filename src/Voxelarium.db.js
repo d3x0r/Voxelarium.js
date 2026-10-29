@@ -85,23 +85,15 @@ function attachSectorMesh( sector ) {
 	pushStats.meshed++;
 }
 
-// Voxelarium.Settings.smooth_mesh (VOX_SMOOTH=1, or ?smooth=1 in a browser)
-// routes terrain to the isosurface.
+// Both meshers run over every sector, and each treats the other's voxels as
+// vacuum: terrain surfaces as an isosurface, rigid things stay cubes, and every
+// location is drawn exactly once.
 //
-// It is a ROUTING switch, not a visibility one. Both meshers run over the same
-// grid and each treats the other's voxels as vacuum: terrain surfaces as an
-// isosurface, rigid things stay cubes, and every location is drawn exactly
-// once. With it off there is one mesher and cubes draw everything, as before.
-//
-// Read LAZILY, not into a module const. Settings is assigned in the body of
-// Voxelarium.js, and an imported module is fully evaluated before the importing
-// module's body runs -- so at the top level of this file Voxelarium.Settings
-// does not exist yet. The env fallback keeps it working if this module is ever
-// used without that assignment having happened.
-function smoothMesh() {
-	return Voxelarium.Settings?.smooth_mesh
-		?? ( globalThis.process?.env?.VOX_SMOOTH === "1" );
-}
+// There was a smooth_mesh setting (VOX_SMOOTH / ?smooth=1) gating this. It is
+// gone. It existed because nothing knew which voxels were manufactured, so the
+// choice had to be made for the whole world at once; now every type declares
+// `rigid` and the type decides, which is the entire point of that attribute. A
+// global switch on top of it could only disagree with the data.
 
 function attachSmoothMesh( sector ) {
 	const parent = sector.cluster?.THREE_solid;
@@ -262,7 +254,7 @@ function remeshSector( sector ) {
 		mesher.SectorUpdateFaceCulling( sector, true );
 		mesher.MakeSectorRenderingData( sector );
 		attachSectorMesh( sector );
-		if( smoothMesh() ) attachSmoothMesh( sector );
+		attachSmoothMesh( sector );
 
 		// Neighbours too: whether a face is drawn depends on what is adjacent,
 		// so changing this sector changes which faces its neighbours show.
@@ -279,7 +271,7 @@ function remeshSector( sector ) {
 			mesher.SectorUpdateFaceCulling( near, true );
 			mesher.MakeSectorRenderingData( near );
 			attachSectorMesh( near );
-			if( smoothMesh() ) attachSmoothMesh( near );
+			attachSmoothMesh( near );
 		}
 	} catch( err ) {
 		console.log( "remesh failed:", err.message );

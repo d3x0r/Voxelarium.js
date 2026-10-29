@@ -67,17 +67,17 @@ if( typeof Voxelarium === "undefined" ){
 globalThis.Voxelarium = window.Voxelarium = Voxelarium;
 
 // Every setting has three ways in, because the two hosts have different ones:
-// the desktop build is started by a batch file and sets VOX_SMOOTH=1, while a
-// browser tab has no environment at all. So each flag also answers to a query
-// parameter and to a localStorage key, in this order --
+// the desktop build is started by a batch file and sets environment variables,
+// while a browser tab has no environment at all. So each flag also answers to a
+// query parameter and to a localStorage key, in this order --
 //
-//   ?smooth=1            this load only; the one to paste into a URL
-//   localStorage vox.smooth   sticks across reloads; Voxelarium.setFlag() sets it
-//   VOX_SMOOTH=1         the desktop build (go.bat)
+//   ?xray=0              this load only; the one to paste into a URL
+//   localStorage vox.xray     sticks across reloads; Voxelarium.setFlag() sets it
+//   VOX_GLOW_XRAY=0      the desktop build (go.bat)
 //   the default
 //
-// "1"/"true"/"yes" enable, and so does a bare "?smooth" -- a parameter written
-// with no value is asking for the thing, not for the empty string.
+// "1"/"true"/"yes" enable, and so does a bare "?vr" -- a parameter written with
+// no value is asking for the thing, not for the empty string.
 const params = ( typeof location !== "undefined" && location.search )
 	? new URLSearchParams( location.search ) : null;
 
@@ -106,13 +106,10 @@ Object.assign( Voxelarium, { VERSION : "0.0.1",
 	     AltSpace : flag( "altspace", "VOX_ALTSPACE", false ),
 	      use_basic_material : flag( "basic_material", "VOX_BASIC_MATERIAL", false ),
 	      use_vive : flag( "vive", "VOX_VIVE", false ),
-	      // Route terrain to the isosurface mesher (marching tetrahedra) and
-	      // leave manufactured shapes as cubes. A ROUTING switch, not a
-	      // visibility one: both meshers run over the same grid, each treating
-	      // the other's voxels as vacuum, so every location is drawn exactly
-	      // once. Off means one mesher and cubes draw everything. See
-	      // src/meshLayers.js.
-	      smooth_mesh : flag( "smooth", "VOX_SMOOTH", false ),
+	      // (There was a smooth_mesh flag here. Terrain goes to the isosurface
+	      // and manufactured shapes stay cubes because each voxel TYPE says
+	      // which it is -- `rigid` in src/voxels/voxel_<n>.js -- so there is
+	      // nothing left for a global switch to decide. See src/meshLayers.js.)
 	      // Selector glow draws through solids.
 	      //
 	      // Defaults ON, which is what the editor has always done -- this is a

@@ -22,12 +22,16 @@ import { Voxelarium } from "./Voxelarium.core.js"
 // declared mesh pre-empt `rigid` rather than compete with it.
 export const LAYER = { cube: "cube", iso: "iso", shape: "shape" };
 
-// The table is data, not code, and it loads asynchronously -- while meshing is
-// synchronous and may start first. Until it arrives every type answers "cube"
-// and multiMesh() is false, which is exactly the old single-mesher behaviour:
-// cubes draw the world, the isosurface pass finds nothing to draw, and nothing
-// is drawn twice. Sectors meshed during that window are re-meshed once the
-// table lands (Voxelarium.db.js waits on meshLayersReady).
+// A FALLBACK only, for a type that declares neither `rigid` nor `shape`. All 244
+// of them declare `rigid`, so nothing currently reaches it; it is kept for a
+// type added without one, and answering "cube" for such a type is the safe way
+// to be wrong -- better a terrain voxel drawn as a cube than one drawn by
+// nobody.
+//
+// It is data and loads asynchronously, while meshing is synchronous and may
+// start first; until it arrives an undeclared type answers "cube". Sectors
+// meshed in that window are re-meshed once it lands (Voxelarium.db.js waits on
+// meshLayersReady).
 let tableLoaded = false;
 export const meshLayersReady = import( "./voxels/meshLayer.jsox" )
 	.then( module => {
@@ -62,27 +66,18 @@ export function setMeshLayerTable( table ) {
 	rigidIds = null;
 }
 
-// Whether a second mesher is running at all.
+// There was a multiMesh() here, reading a smooth_mesh setting, and both meshers
+// asked it before doing anything. It is gone.
 //
-// With one mesher the routing has to be OFF, or the cube builder would skip
-// terrain that nothing else is drawing and the world would vanish. So the
-// smooth_mesh setting now selects routing rather than visibility: off means
-// cubes draw everything as before, on means terrain goes to the isosurface and
-// rigid things stay cubes, both meshes present at once.
+// It was needed while meshLayer.jsox was the only thing that knew a type's
+// layer: a table that had not arrived yet, or failed to load, would have routed
+// terrain to a mesher that was not running and the world would have vanished. So
+// the switch really was load-bearing -- for a world whose voxels could not
+// answer the question themselves.
 //
-// Read lazily for the reason given in Voxelarium.db.js: Settings is assigned in
-// the body of Voxelarium.js, strictly after every module it imports.
-// It does NOT wait for meshLayer.jsox any more. It used to, back when the table
-// was the only thing that knew a type's layer -- routing before it arrived would
-// have sent terrain to a mesher that was not running. Every type now declares
-// `rigid` itself (all 244 of them), so the table decides nothing, and gating on
-// it was a live bug: the import's catch path leaves tableLoaded false forever, so
-// a missing or malformed table silently disabled smooth mode altogether instead
-// of just losing a fallback nothing reaches.
-export function multiMesh() {
-	return !!( Voxelarium.Settings?.smooth_mesh
-		?? ( globalThis.process?.env?.VOX_SMOOTH === "1" ) );
-}
+// They can now. Every type declares `rigid`, so the routing is a property of the
+// thing rather than a mode of the renderer, and a global switch on top of it
+// could only ever contradict the data.
 
 // Reverse lookup: the cube mesher carries a voxel as its TYPE OBJECT while the
 // isosurface carries an index, and the table is keyed by index. Rebuilt when
