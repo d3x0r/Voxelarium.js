@@ -661,7 +661,15 @@ Voxelarium.BasicMesher = function(  ) {
                                     // Terrain belongs to the isosurface pass; drawing it
                                     // here too would put cubes inside the smooth surface.
                                     // The voxel TYPE decides -- see src/meshLayers.js.
-                                    else if( !isCubeType( voxel ) )
+                                    //
+                                    // Unless this cluster is the only mesh there is.
+                                    // The text clusters are voxel LETTERS, built out of
+                                    // whatever type the caller picked -- BlackRockType,
+                                    // which is a smooth type -- and nothing ever runs an
+                                    // isosurface over them. Handing them to the other
+                                    // pass means handing them to no pass: the front page
+                                    // drew four meshes of zero vertices.
+                                    else if( !cluster.cubesOnly && !isCubeType( voxel ) )
                                         Draw = false;
 									else if( voxel.properties.Draw_TransparentRendering )
 										{ Draw = false; sector.Flag_Void_Transparent = false; }

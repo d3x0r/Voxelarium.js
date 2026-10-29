@@ -11,6 +11,12 @@ function controls( object, domElement ) {
 	this.domElement = domElement ;
 	this.camera = null;
 
+	// Declared out here, not inside the `if` below, because checkCursor closes
+	// over it. Inside the block it was block-scoped to the if, so checkCursor
+	// threw "wasAt is not defined" the moment anything called lockTextEntry --
+	// which only the front page does, which is why index2.html never saw it.
+	let wasAt = null;
+
 	this.nameEntryField = document.getElementById( 'playerNameEntry' );
 	if( this.nameEntryField ) {
 	this.nameEntryField.style.fontSize = "1%";
@@ -23,7 +29,7 @@ function controls( object, domElement ) {
 			lockInput( scope.nameEntryField.value, scope.nameEntryField.selectionStart );
         	
         } );
-	let wasAt = this.nameEntryField.selectionStart;
+	wasAt = this.nameEntryField.selectionStart;
 	this.nameEntryField.addEventListener( "input", (evt)=>{
 		if( lockInput )
 			lockInput( scope.nameEntryField.value, scope.nameEntryField.selectionStart );
@@ -31,7 +37,7 @@ function controls( object, domElement ) {
 	});
 	}
    function checkCursor() {
-		if( lockInput ) {
+		if( lockInput && scope.nameEntryField ) {
 	        	const isAt = scope.nameEntryField.selectionStart;
         	        if( isAt != wasAt ) {
                 		wasAt = isAt;

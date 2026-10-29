@@ -1,9 +1,19 @@
 "use strict";
 
 
-import THREE from "../three.loader.js"
+import THREE from "./three.loader.js"
 import {TimeGradient} from "./src/TimeGradient.js"
 import {myPerspective} from './three.js/my_perspective.js'
+
+// The four control objects. Voxelarium.js declares them as null and leaves the
+// constructing to whichever page is the application -- Voxelarium-Editor.js
+// does it for index2.html, and this page simply never did, so the first read of
+// Voxelarium.controls.game below threw and the front page has been a black
+// screen with a console error every tick.
+import {controls as oControls } from "./three.js/orbit_controls.js"
+import {controls as nControls } from "./three.js/NaturalCamera.js"
+import {controls as gControls } from "./three.js/gameMouse.js"
+import {controls as coreControls } from "./src/controls.js"
 window.THREE = THREE;
 
 import ( "./Voxelarium.js" ).then ( (V)=>{
@@ -30,11 +40,23 @@ import ( "./Voxelarium.js" ).then ( (V)=>{
 		}
 
 
-		Voxelarium.controls.game.clusters= clusters;
-
 		var clock = new THREE.Clock()
 
-		function init() {
+		async function init() {
+			// Camera and controls first: glow.makeComposers reads
+			// Voxelarium.camera when it builds its passes, and
+			// Voxelarium.controls.setDOM touches all four of these.
+			camera = Voxelarium.camera =
+				new THREE.PerspectiveCamera( 90, window.innerWidth / window.innerHeight, 0.001, 10000 );
+			myPerspective( camera.projectionMatrix, 90,
+				window.innerWidth / window.innerHeight, 0.01, 10000 );
+
+			Voxelarium.controls.orbit   = new oControls( camera );
+			Voxelarium.controls.natural = new nControls( camera );
+			Voxelarium.controls.game    = new gControls( camera );
+			Voxelarium.controls.core    = new coreControls( camera );
+			Voxelarium.controls.game.clusters = clusters;
+
 			window.addEventListener( "resize", ()=>{
 				myPerspective( Voxelarium.camera.projectionMatrix, 90, window.innerWidth / window.innerHeight, 0.01, 10000 );
 				renderer.setSize( window.innerWidth, window.innerHeight )
@@ -61,14 +83,25 @@ import ( "./Voxelarium.js" ).then ( (V)=>{
 
 			initVoxelarium();
 
-			renderer = new THREE.WebGLRenderer();
+			// WebGPU, not WebGL. three.loader.js imports "three/webgpu", whose
+			// namespace has no WebGLRenderer at all, so `new
+			// THREE.WebGLRenderer()` could only ever have thrown here -- and the
+			// glow pipeline below is a TSL RenderPipeline, which needs a
+			// WebGPURenderer regardless. Adapter and device are requested here
+			// and handed in, as Voxelarium-Editor.js does: left to make its own,
+			// three enumerates every GPUFeatureName and asks for all of them,
+			// which costs seconds.
+			const canvas = document.createElement( "canvas" );
+			const adapter = await navigator.gpu.requestAdapter( { powerPreference: 'high-performance' } );
+			const device = adapter && ( await adapter.requestDevice() );
+			renderer = new THREE.WebGPURenderer( { canvas, device, alpha : true } );
+			await renderer.init();
+			// 0.2 and not 1: each pass() clears with this colour and the passes
+			// are summed, so an opaque clear saturates the output and the scene
+			// disappears. See the long note in Voxelarium-Editor.js.
+			renderer.setClearColor( 0x000000, 0.2 );
 			renderer.setSize( window.innerWidth, window.innerHeight );
-
-			if ( !renderer.extensions.get('WEBGL_depth_texture') ) {
-					supportsExtension = false;
-					//document.querySelector('#error').style.display = 'block';
-					///return;
-					}
+			supportsExtension = true;
 
 			glow.makeComposers( renderer, scene
 				, ()=>{
@@ -323,8 +356,11 @@ import ( "./Voxelarium.js" ).then ( (V)=>{
 			}, 10)
 		}
 
-		init();
-		animate();
+		// init() awaits the GPU adapter and device now, so the frame loop can
+		// only start once it has resolved.
+		init().then( animate, (err)=>{
+			console.log( "front page did not start:", err );
+		} );
 
 	})
 }).catch( (err)=>{

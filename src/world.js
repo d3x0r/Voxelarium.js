@@ -38,6 +38,9 @@ class World {
             cluster.mesher = opts.mesher ;
             cluster.voxelUnitSize = voxelUnitSize;
             cluster.getGeometryBuffer = Voxelarium.GeometryBufferMono;
+            // Letters, not terrain: the basic mesher is the only pass these ever
+            // see, whatever voxel type they are drawn with. See mesher.basic.js.
+            cluster.cubesOnly = true;
 
 			for( let x = 0; x < 8; x++ )
 				cluster.setCube( x, 1, 0, v );
@@ -50,6 +53,7 @@ class World {
             cluster.mesher = mesher;
             cluster.voxelUnitSize = voxelUnitSize || 20;
             cluster.getGeometryBuffer = Voxelarium.GeometryBufferMono;
+            cluster.cubesOnly = true;      // letters -- see createTextCursor
             this.clusters.push( cluster );
             //var sector = cluster.createSector( 0, 0, 0 );
             var pos = { x:0, y:0};
@@ -82,6 +86,7 @@ class World {
 				cluster.mesher = mesher;
 					cluster.voxelUnitSize = voxelUnitSize;
 					cluster.getGeometryBuffer = Voxelarium.GeometryBufferMono;
+					cluster.cubesOnly = true;      // letters -- see createTextCursor
 					fonts.drawCharacter( cluster, {x:0,y:0}, v, ch, font )
 			
 				voxelTypeCache[ch] = [];//{ cluster: cluster, sector:sector, threeObject:threeObject };
