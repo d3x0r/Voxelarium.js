@@ -26,7 +26,15 @@ Voxelarium.GeometryBufferMono = function () {
     buffer.in_use_texture = new Uint8Array( [] );
     buffer.in_flat_color = new Uint8Array( [] );
     buffer.in_decal_texture = new Uint8Array( [] );
-    buffer.in_Modulous = new Int8Array( [] );
+    // Float32, not Int8. An integer vertex attribute is FLAT in WGSL -- it is
+    // not interpolated across the primitive -- so every fragment of a quad read
+    // one corner's value. The modulous values are 0 and 1, and both of those
+    // land on an edge, so `g` came out 1 everywhere and the whole glyph was
+    // painted solid in the edge colour instead of being lit along its border.
+    // geometrybuffer.js has had this right all along ("must match
+    // attrib_buftype[4]"); note that expand() below has always allocated this
+    // one 4 bytes per component, which is what it used to be.
+    buffer.in_Modulous = new Float32Array( [] );
     buffer.available = 0;
     buffer.used = 0;
 
@@ -124,7 +132,7 @@ Voxelarium.GeometryBufferMono = function () {
          newbuf.set( buffer.in_decal_texture );
          buffer.in_decal_texture = newbuf;
 
-         newbuf =   new Int8Array( new ArrayBuffer( this.available * ( 4 * 2 ) ) );
+         newbuf =   new Float32Array( new ArrayBuffer( this.available * ( 4 * 2 ) ) );
          newbuf.set( buffer.in_Modulous );
          buffer.in_Modulous = newbuf;
 
