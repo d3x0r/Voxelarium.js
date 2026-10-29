@@ -29,6 +29,27 @@ import { isIsoLayer } from "../meshLayers.js"
 
 const VOID_FIELD = -1;
 
+// What a rigid (cube-layer) voxel contributes to the density field.
+//
+// It used to contribute VOID_FIELD, on the reasoning that each mesher treats the
+// other's voxels as vacuum. That is right for DRAWING and wrong for the FIELD,
+// and it is why a rigid block set into smooth terrain z-fights: terrain closes
+// around the hole the block leaves, so the isosurface puts a face exactly on the
+// cell boundary -- which is exactly where the cube mesher puts the block's own
+// face. Two coplanar surfaces, and which one wins is down to depth precision.
+//
+// A small POSITIVE value fixes both ends of it. Samples sit at voxel centres, so
+// the crossing between a rigid sample and an air neighbour lands at
+// RIGID_FIELD/(RIGID_FIELD+1) of the way out -- about 2% of a voxel from the
+// centre, far inside the block, hidden behind its own faces. And against solid
+// terrain there is no crossing at all, because both are positive: the terrain
+// surface simply stops at the block instead of wrapping it.
+//
+// It has to be SMALL. At +1 the crossing would land midway between the two
+// centres, i.e. precisely on the shared face plane, and the z-fighting would
+// come straight back.
+const RIGID_FIELD = 0.02;
+
 // Face and edge colour per voxel type.
 //
 // DrawInfo decides WHERE those come from, exactly as the cube path decides it
@@ -459,16 +480,20 @@ export function buildField( sector, border = BORDER.outside ) {
 				const m = from.data.mass[ si ];
 				const ti = t && t !== voidType ? ( typeIndex.get( t ) ?? 0 ) : 0;
 
-				// Not this mesher's layer -> empty here.
+				// Not this mesher's layer -> solid, but barely.
 				//
-				// A location is meshed twice over one grid, and each pass has to
-				// see the other's voxels as vacuum or they would both draw the
-				// same solid. A machine block therefore leaves a hole in the
-				// terrain surface, which is correct: the cube mesh fills it.
-				// Where the two meet, neither culls against the other yet, so
-				// there is a seam of hidden faces to deal with separately.
+				// A location is meshed twice over one grid and each pass draws
+				// only its own, so no triangle for a rigid block is wanted from
+				// here. But "not drawn by me" is not the same as "empty": empty
+				// makes the terrain close around the block and lay a face on its
+				// faces. RIGID_FIELD keeps the block out of this mesh while
+				// keeping the terrain out of its volume -- see the note above.
+				//
+				// elem stays 0: the sliver of surface this leaves inside the
+				// block is hidden by the cube mesh, and it should not claim a
+				// material and tint the terrain blending into it.
 				if( ti && !isIsoLayer( ti, t ) ) {
-					data[ di ] = VOID_FIELD;
+					data[ di ] = RIGID_FIELD;
 					elem[ di ] = 0;
 					continue;
 				}
