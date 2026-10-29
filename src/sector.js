@@ -102,9 +102,17 @@ export class Sector {
 		// explicit mass is honoured as-is so a partially mined voxel can be
 		// written directly. Note `=== undefined` rather than `||`: mass 0 and
 		// mass -0.5 are meaningful values, not "unset".
+		//
+		// An explicit mass is honoured for BOTH, void included. It used to be
+		// forced to -1 whenever the type was Void, which defeated a partial
+		// erosion: addMass() writing Void at -0.25 got -1 back and the surface
+		// snapped to the cell face instead of creeping. The default stays -1,
+		// so a plain setCube(Void) still empties the voxel completely.
+		//
+		// The invariant is the SIGN, not the magnitude: a void voxel's density
+		// must stay negative, because the isosurface classifies by sign alone.
 		const isVoid = !CubeValue || CubeValue === Voxelarium.Voxels.types[0];
-		this.data.mass[offset] = isVoid ? -1
-			: ( mass === undefined ? 1 : mass );
+		this.data.mass[offset] = mass === undefined ? ( isVoid ? -1 : 1 ) : mass;
 		if( CubeValue && CubeValue.extension )
 			this.data.otherInfos[offset] = CubeValue.extension();
 		else
@@ -115,6 +123,44 @@ export class Sector {
 	getCube( x, y, z ) {
 		var offset = getOffset( x, y, z );
 		return { mass:this.data.mass[offset], type:this.data.data[offset] };
+	}
+
+	// Move a voxel's density by `delta` instead of writing a whole cube.
+	//
+	// This is what makes an edit ANALOG. setCube writes ±1, so the isosurface's
+	// zero crossing can only land on a cell boundary and a placed or mined voxel
+	// comes out cube-shaped -- the smooth world edited with blocky tools. Here
+	// the crossing between this voxel and its neighbours moves a fraction of a
+	// cell per call, which is the sub-voxel freedom the isosurface exists for.
+	//
+	// `type` is the type to deposit, and is only consulted when the voxel
+	// becomes solid; eroding keeps whatever was already there, so mining rock
+	// does not need to know it is rock.
+	//
+	// Returns the new density.
+	addMass( x, y, z, delta, type ) {
+		const offset = this.getOffset( x, y, z );
+		const voidType = Voxelarium.Voxels.types[0];
+		const cur = this.data.mass[offset];
+		const have = this.data.data[offset];
+
+		// 0 means "never written, derive from the type" -- the same convention
+		// the isosurface and the save path use. Resolve it before adding, or
+		// the first nudge would be measured from the wrong end.
+		const from = cur ? cur
+			: ( ( have && have !== voidType ) ? 1 : -1 );
+
+		let next = from + delta;
+		if( next > 1 ) next = 1;
+		if( next < -1 ) next = -1;
+		// Never exactly 0: the isosurface reads 0 as "no density" and falls
+		// back to the type, which would snap the surface back to a cell face --
+		// the precise thing this call exists to avoid.
+		if( next === 0 ) next = -1e-3;
+
+		if( next > 0 ) this.setCube( x, y, z, ( have && have !== voidType ) ? have : type, next );
+		else           this.setCube( x, y, z, voidType, next );
+		return next;
 	}
 
 	fillSector( type ) {

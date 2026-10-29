@@ -605,6 +605,24 @@ function sectorToBytes( sector ) {
 	return encodeVoxels( idx );
 }
 
+// The density to persist, with "unset" resolved the same way the load path
+// resolves a missing density block.
+//
+// sector.data.mass starts as a fill(0), and 0 means "nothing has been written
+// here, derive it from the type" -- the isosurface reads it that way too. It
+// must not be encoded literally: quantisation maps 0 to +0.004, a hair on the
+// SOLID side, so an untouched void voxel would come back as rock.
+function sectorDensity( sector ) {
+	const mass = sector.data.mass, types = sector.data.data;
+	const voidType = Voxelarium.Voxels.types[ 0 ];
+	const out = new Float32Array( mass.length );
+	for( let i = 0; i < mass.length; i++ ) {
+		const m = mass[ i ];
+		out[ i ] = m ? m : ( ( types[ i ] && types[ i ] !== voidType ) ? 1 : -1 );
+	}
+	return out;
+}
+
 function bytesToSector( sector, bytes, densBytes ) {
 	const d = sector?.data?.data;
 	if( !d ) { console.log( "sector arrived before its storage was allocated" ); return false; }
@@ -982,7 +1000,7 @@ class Db  {
 				db.websocket.storeSector( db.world.id,
 					{ x:sector.pos.x, y:sector.pos.y, z:sector.pos.z },
 					sectorToBytes( sector ), sector.GeneratorVersion,
-					sector.cluster.id );
+					sector.cluster.id, encodeDensity( sectorDensity( sector ) ) );
 			} catch( err ) {
 				console.log( "could not encode sector for storage:", err.message );
 			}

@@ -83,9 +83,16 @@ this.loadSector = function( wid, pos, cid, size, generated ) {
 	return e.p;
 }
 
-this.storeSector = function( wid, pos, data, generatorVersion, cid ) {
+// `dens` is the quantised signed density (src/voxelCodec.mjs encodeDensity).
+//
+// It was missing, and the whole rest of the path already had it: the server
+// reads msg.dens and sectorStore persists it, load replies carry it back, and
+// bytesToSector decodes it. Only this one message dropped it -- so a voxel
+// partly mined to density -0.4 came back as a flat -1 or +1 rebuilt from its
+// type, and every analog edit was quietly rounded to a whole cube on reload.
+this.storeSector = function( wid, pos, data, generatorVersion, cid, dens ) {
 	this.send( {op:"store", wid:wid, pos:pos, data:data,
-		generatorVersion:generatorVersion, cid:cid } );
+		generatorVersion:generatorVersion, cid:cid, dens:dens } );
 }
 
 this.send = (msg)=>{

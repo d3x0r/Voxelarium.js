@@ -1,4 +1,13 @@
 import THREE from "../three.loader.js"
+import { isCubeType } from "../src/meshLayers.js"
+
+// How much density one click moves, for a type the isosurface meshes.
+//
+// Four clicks to clear a voxel or fill an empty one, and the surface moves
+// about a quarter of a cell each time instead of jumping a whole block. Rigid
+// types ignore this entirely: a machine is placed or it is not, there is no
+// three-quarters of a conveyor.
+const MASS_STEP = 0.25;
 
 
 export const casting = {
@@ -152,7 +161,14 @@ function controls( object, domElement ) {
 								if( mEvent.button === 0 && scope.currentAddType ) { // left
 									var ref = Voxelarium.selector.currentAddVoxel;
 									if( ref && ref.sector ){
-											ref.sector.setCube( ref.x, ref.y, ref.z, scope.currentAddType )
+											// Rigid types are placed whole; anything the
+											// isosurface meshes is deposited a step at a time,
+											// so the surface grows toward the cell instead of
+											// a cube appearing in it.
+											if( isCubeType( scope.currentAddType ) )
+												ref.sector.setCube( ref.x, ref.y, ref.z, scope.currentAddType )
+											else
+												ref.sector.addMass( ref.x, ref.y, ref.z, MASS_STEP, scope.currentAddType )
 											// One call: inits face culling if the sector has
 											// never been meshed, rebuilds the cube mesh AND the
 											// isosurface, attaches scene nodes, and re-meshes
@@ -165,7 +181,14 @@ function controls( object, domElement ) {
 								if( mEvent.button === 2 ) { // right
 									var ref = Voxelarium.selector.currentVoxel;
 									if( ref && ref.sector ){
-										ref.sector.setCube( ref.x, ref.y, ref.z, Voxelarium.Voxels.Void )
+										// Removal follows what is THERE, not what is selected
+										// for placing: mining rock should not depend on which
+										// block the inventory happens to be holding.
+										const hit = ref.sector.getCube ? ref.sector.data.data[ ref.sector.getOffset( ref.x, ref.y, ref.z ) ] : null;
+										if( !hit || isCubeType( hit ) )
+											ref.sector.setCube( ref.x, ref.y, ref.z, Voxelarium.Voxels.Void )
+										else
+											ref.sector.addMass( ref.x, ref.y, ref.z, -MASS_STEP )
 										Voxelarium.remeshSector( ref.sector );
 										Voxelarium.db.world.storeSector( ref.sector );
 									}
