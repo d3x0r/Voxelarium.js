@@ -115,8 +115,27 @@ function controls( object, domElement ) {
 			var y = (((e.clientY-rect.top)-(h/2.0))/h) * 2;
 			//console.log( `mouse at ${x}, ${y}` )
 
-			var mouse_ray_slope = new THREE.Vector3( camera.matrix.elements[0], camera.matrix.elements[1], camera.matrix.elements[2] ).multiplyScalar( x*camera.aspect );
-			mouse_ray_slope.addScaledVector( camera.matrix.up, -(y) );
+			// Invert the projection that is ACTUALLY loaded, rather than
+			// assuming one.
+			//
+			// There are two conventions in this tree. three's own
+			// PerspectiveCamera writes [ f/aspect, f ] -- the 90 is vertical --
+			// while my_perspective.js writes [ cot(fov/2), aspect/cot ], where
+			// the 90 is horizontal and the vertical is scaled by aspect. The
+			// `x * camera.aspect` below is the inverse of the FIRST, and
+			// measuring the running front page says that is the one in effect:
+			// projectionMatrix[0] reads 0.75 = 1/aspect, not the 1.0
+			// myPerspective wrote, so something recomputes it afterwards and
+			// myPerspective's values never survive.
+			//
+			// So the ray agrees with the screen today, by coincidence of who
+			// writes last. Read the matrix instead and it agrees under either.
+			const pm = camera.projectionMatrix.elements;
+			const sx = pm[0] ? 1 / pm[0] : camera.aspect;
+			const sy = pm[5] ? 1 / pm[5] : 1;
+
+			var mouse_ray_slope = new THREE.Vector3( camera.matrix.elements[0], camera.matrix.elements[1], camera.matrix.elements[2] ).multiplyScalar( x*sx );
+			mouse_ray_slope.addScaledVector( camera.matrix.up, -(y) * sy );
 
 			// 0.47 is some magic number for 90 degree FOV
 			//mouse_ray_slope.addScaledVector( camera.matrix.forward, -0.47 );
@@ -390,7 +409,25 @@ function controls( object, domElement ) {
 		// face culling if it has never been meshed, the cube mesh AND the
 		// isosurface, scene nodes, and the neighbours whose faces this change
 		// affects.
-		if( scope.hasTarget ) {
+		// Interface made of voxels is CLICKED, not dug.
+		//
+		// A menu item is a cluster like any other, so without this a press on
+		// one goes straight into the editing path: left-click places whatever
+		// is held, right-click erodes the letter you were trying to press. The
+		// cluster says which it is -- see world.js uiCluster -- and the hover
+		// bookkeeping above already knows which cluster the ray is on.
+		const ui = scope.hasTarget && scope.priorMouseOver?.uiCluster
+			? scope.priorMouseOver : null;
+
+		if( ui ) {
+			while( scope.pendingDown.length ) {
+				const button = scope.pendingDown.shift();
+				// Left button only. A right-click on an interface element has
+				// no meaning yet, and silently doing nothing is better than
+				// inventing one.
+				if( button === 0 ) ui.on( "click", ui );
+			}
+		} else if( scope.hasTarget ) {
 			// A press acts once, for a rigid type: a whole cube in or out. An
 			// analog type needs nothing here -- applyHeld covers it, and the
 			// press backdated lastApply so its first application lands now.

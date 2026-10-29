@@ -182,6 +182,8 @@ export class Pawn {
 			this.handleMove( msg );
 		} else if( msg.op === "refresh" ) {
 			this.handleRefresh( msg );
+		} else if( msg.op === "worlds" ) {
+			this.handleListWorlds( msg );
 		} else {
 			console.log( "Unhandled pawn message:", msg);
 		}
@@ -272,9 +274,37 @@ export class Pawn {
 	// with no id at all on a first run -- in which case we hand back whichever
 	// world the pawn already had, and only make a new one if it truly has none.
 	// Minting a world per connect is what made every launch a fresh universe.
+	// The worlds this server can offer, for a client that wants to choose one
+	// rather than be put back where it was. worldgen has had list() all along
+	// (services/worldgen/server/worlds.mjs) and server/worldgen.mjs already
+	// relays it -- this is the one hop that was missing.
+	//
+	// `count` is how many pawns are in each world right now, which the
+	// generator cannot know; it lives here.
+	async handleListWorlds( msg ) {
+		try {
+			const worlds = await worldgen.listWorlds();
+			const here = new Map();
+			for( const pawn of l.pawns.values() )
+				if( pawn.world_id )
+					here.set( pawn.world_id, ( here.get( pawn.world_id ) || 0 ) + 1 );
+			this.send( { op:"worlds", worlds: ( worlds || [] ).map( w => ( {
+				...w, players: here.get( w.id ) || 0,
+				current: w.id === this.world_id,
+			} ) ) } );
+		} catch( err ) {
+			console.warn( "listWorlds failed for pawn", this.id, "-", err.message );
+			this.send( { op:"worlds", error: err.message } );
+		}
+	}
+
 	async handleLoadWorld( msg ) {
 		try {
-			let id = msg.id || this.world_id;
+			// `create` asks for a NEW world rather than the one this pawn was
+			// last in. Without it there is no way to ask: a null id means "give
+			// me mine back", and a pawn that already has a world could never
+			// get a second one.
+			let id = msg.create ? null : ( msg.id || this.world_id );
 
 			if( id ) {
 				// Confirm the generator service still knows it before handing
@@ -290,7 +320,8 @@ export class Pawn {
 			let world;
 			if( id ) world = await worldgen.getWorld( id );
 			else {
-				world = await worldgen.createWorld( { type: "asteroids" } );
+				world = await worldgen.createWorld( { type: msg.type || "asteroids",
+					name: msg.name } );
 				console.log( "pawn", this.id, "assigned new world", world.id );
 			}
 

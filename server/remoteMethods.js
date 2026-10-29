@@ -45,6 +45,14 @@ this.handleMessage = function( msg ) {
 		// Another client's presence. Same reason as the sector push: this file
 		// cannot reach Voxelarium, so it calls out through a hook.
 		if( this.onPlayer ) this.onPlayer( msg );
+	}else if( msg.op === "worlds" ) {
+		// The world list, for the front page's chooser. One outstanding ask at
+		// a time, like `world` above.
+		if( !l.worlds ) return;
+		const waiter = l.worlds;
+		l.worlds = null;
+		if( msg.error ) waiter.rej( new Error( msg.error ) );
+		else waiter.res( msg.worlds || [] );
 	}else if( msg.op === "stored" ) {
 		if( msg.error )
 			console.log( "server refused a sector write:", msg.pos, msg.error );
@@ -60,6 +68,27 @@ this.loadWorld = function(id ) {
 	l.world = e;
 	this.send( {op:"loadWorld", id:id})
 	return p;
+}
+
+// Every world this server can offer, each with a live player count and a
+// `current` flag for the one this pawn is already in.
+this.listWorlds = function() {
+	const e = {p:null,res:null,rej:null};
+	e.p = new Promise( (res,rej)=>{ e.res=res; e.rej=rej; } );
+	l.worlds = e;
+	this.send( {op:"worlds"} );
+	return e.p;
+}
+
+// Make a world and move this pawn into it. Resolves the same way loadWorld
+// does, with the new world -- it IS a loadWorld, with the one flag that says
+// "not the one I was in".
+this.createWorld = function( name, type ) {
+	const e = {p:null,res:null,rej:null};
+	e.p = new Promise( (res,rej)=>{ e.res=res; e.rej=rej; } );
+	l.world = e;
+	this.send( {op:"loadWorld", create:true, name:name, type:type} );
+	return e.p;
 }
 
 // Ask for one sector. Resolves with the server's reply, whose `data` is a
@@ -111,5 +140,6 @@ this.send = (msg)=>{
 const l = {
 	data : null,
 	world : null,
+	worlds : null,
 	sectors : new Map(),
 };

@@ -142,14 +142,27 @@ import ( "./Voxelarium.js" ).then ( (V)=>{
 
 
 		let testWord;
+		const CLOCK_MS = new URLSearchParams( location.search ).has( "clockms" ) ? 0 : 1000;
+		let lastClock = 0;
 
 		function animate() {
 			var delta = clock.getDelta();
+			const nowMs = performance.now();
 
 			Voxelarium.controls.update(delta);
 			TimeGradient.update(delta);
 
-			if( testWord ) {
+			// Once a second, not once a frame.
+			//
+			// Per-frame was a deliberate stress test of millisecond text
+			// re-meshing, and it is the best candidate for where this page's
+			// memory goes: it re-set a ~60 character line 60 times a second.
+			// setText no longer rebuilds its meshes (see world.js), so the test
+			// is far cheaper than it was, but a wall clock still has nothing to
+			// say 60 times a second. ?clockms=1 puts it back per frame for when
+			// you want to measure that path again.
+			if( testWord && ( nowMs - lastClock ) >= CLOCK_MS ) {
+				lastClock = nowMs;
 				testWord.setText( ''+new Date() + Date.now() );
 			}
 			tests.forEach( (test)=>{ test.animate(); } )
@@ -344,13 +357,86 @@ import ( "./Voxelarium.js" ).then ( (V)=>{
 				testWord = renderVoxelWords( "Inventory", -1, line +offset, detailsize );
 				line -= 4/25.0;
 
-				// test layout works...
-				for( var n = 0; n < 1; n++ ) {
-					renderVoxelWords( "Server Name Goes here" , -1                    ,line+offset, detailsize );
-					renderVoxelWords( "Players 0/3"           , -1 + 25 * 8*detailsize,line+offset, detailsize );
-					renderVoxelWords( "Ping 333"              , -1 + 40 * 8*detailsize,line+offset, detailsize );
-					line -= 10*detailsize;
+				// --- world chooser ------------------------------------------
+				//
+				// Was three static clusters reading "Server Name Goes here /
+				// Players 0/3 / Ping 333", laying out a list that had nothing
+				// behind it. The list is real now: the worldgen service has
+				// always had list(), server/worldgen.mjs relays it, and the
+				// pawn now answers `worlds` with a live player count per world.
+				//
+				// Worth being exact about what this chooses. These are the
+				// WORLDS on the server this page is already connected to, not
+				// other servers -- a server browser needs a registry to ask,
+				// and there is none. Ping is left off for the same reason: one
+				// connection, one latency, nothing to compare it against.
+
+				// One clickable line of voxel text. The menu items above do
+				// this inline, three times; the list needs it per world.
+				function menuRow( text, y, size, idle, hot, onClick ) {
+					const row = voxelUniverse.createTextCluster( text,
+						Voxelarium.Voxels.BlackRockType, basicMesher,
+						Voxelarium.Fonts.TI99, size );
+					// Pushed into `clusters` because that is the array the game
+					// mouse ray-casts against. A row that is not in it is drawn
+					// but cannot be pointed at.
+					clusters.push( row );
+					row.on( "mouseover", ( cluster )=>{
+						for( const sector of cluster.SectorList ) {
+							sector.faceGradient = blackGradient;
+							sector.edgeGradient = hot;
+						}
+					} );
+					row.on( "blur", ( cluster )=>{
+						for( const sector of cluster.SectorList ) {
+							sector.faceGradient = blackGradient;
+							sector.edgeGradient = idle;
+						}
+					} );
+					if( onClick ) row.on( "click", onClick );
+					scene2.add( row.THREE_solid );
+					row.THREE_solid.position.add( new THREE.Vector3( -1, y, 0 ) );
+					row.SectorList.forEach( ( sector )=>{
+						basicMesher.MakeSectorRenderingData( sector );
+						row.THREE_solid.add( sector.THREE_solid =
+							new THREE.Mesh( sector.solid_geometry.geometry, geometryShaderMono ) );
+						sector.THREE_solid.onBeforeRender =
+							sector.solid_geometry.updateUniforms.bind( sector.THREE_solid, sector );
+						sector.faceGradient = blackGradient;
+						sector.edgeGradient = idle;
+						sector.solid_geometry.geometry.uniforms.edge_only = 0;
+					} );
+					return row;
 				}
+
+				// Enter a world and go play it. The pawn remembers which world
+				// it was last in, so the editor page joining with no id lands
+				// in this one -- no id has to be carried across the navigation.
+				function enterWorld( p ) {
+					p.then( ( world )=>{
+						console.log( "entering world", world?.id );
+						location.href = "index2.html";
+					} ).catch( ( err )=>{
+						console.log( "could not enter that world:", err?.message || err );
+					} );
+				}
+
+				const listTop = line;
+				Voxelarium.db.world.listWorlds().then( ( worlds )=>{
+					let y = listTop;
+					for( const w of worlds ) {
+						const label = ( w.name || w.type ) + "  "
+							+ w.players + ( w.players === 1 ? " player" : " players" )
+							+ ( w.current ? "  (here)" : "" );
+						menuRow( label, y, detailsize, greenGlow, whiteGradient,
+							()=> enterWorld( Voxelarium.db.world.loadWorld( w.id ) ) );
+						y -= 10 * detailsize;
+					}
+					menuRow( worlds.length ? "+ Create New World" : "+ Create New World (none yet)",
+						y, detailsize, blueGlow, whiteGradient,
+						()=> enterWorld( Voxelarium.db.world.createWorld() ) );
+				} );
+				line = listTop - 10 * detailsize * 6;
 
 				function renderVoxelWords( string, xofs, offset, size ) {
 

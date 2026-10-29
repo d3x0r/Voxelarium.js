@@ -38,9 +38,17 @@ class World {
             cluster.mesher = opts.mesher ;
             cluster.voxelUnitSize = voxelUnitSize;
             cluster.getGeometryBuffer = Voxelarium.GeometryBufferMono;
-            // Letters, not terrain: the basic mesher is the only pass these ever
-            // see, whatever voxel type they are drawn with. See mesher.basic.js.
-            cluster.cubesOnly = true;
+            // Letters, not terrain. This is interface built out of voxels, and
+            // two things follow from it:
+            //
+            //  - the basic mesher is the only pass it will ever see, whatever
+            //    voxel type it is drawn with, so it must not route smooth types
+            //    to an isosurface mesher that does not exist here;
+            //  - the mouse CLICKS it instead of digging it. Without that, a
+            //    right-click on a menu item erodes the letter.
+            //
+            // See mesher.basic.js and three.js/gameMouse.js.
+            cluster.uiCluster = true;
 
 			for( let x = 0; x < 8; x++ )
 				cluster.setCube( x, 1, 0, v );
@@ -53,7 +61,7 @@ class World {
             cluster.mesher = mesher;
             cluster.voxelUnitSize = voxelUnitSize || 20;
             cluster.getGeometryBuffer = Voxelarium.GeometryBufferMono;
-            cluster.cubesOnly = true;      // letters -- see createTextCursor
+            cluster.uiCluster = true;      // interface -- see createTextCursor
             this.clusters.push( cluster );
             //var sector = cluster.createSector( 0, 0, 0 );
             var pos = { x:0, y:0};
@@ -86,7 +94,7 @@ class World {
 				cluster.mesher = mesher;
 					cluster.voxelUnitSize = voxelUnitSize;
 					cluster.getGeometryBuffer = Voxelarium.GeometryBufferMono;
-					cluster.cubesOnly = true;      // letters -- see createTextCursor
+					cluster.uiCluster = true;      // interface -- see createTextCursor
 					fonts.drawCharacter( cluster, {x:0,y:0}, v, ch, font )
 			
 				voxelTypeCache[ch] = [];//{ cluster: cluster, sector:sector, threeObject:threeObject };
@@ -100,43 +108,51 @@ class World {
 
 			const newWord = new THREE.Object3D();
 
-			function putch(word, xofs, ch ) {
-				// reuse the same cached geometry for the character.
-				for( const data of voxelTypeCache[ch] ) {
-					const threeObject = new THREE.Mesh( data.sector.solid_geometry.geometry, opts.shader );
-					threeObject.userData = {
-						cluster:data.cluster,
-						sector:data.sector
-					}
-					threeObject.onBeforeRender = data.sector.solid_geometry.updateUniforms.bind( threeObject, opts );
-					//objectData.chars.push( threeObject );
-					//threeObject.onBeforeRender = data.sector.solid_geometry.updateUniforms.bind( data.sector.THREE_solid, opts );
-					threeObject.position.add( new THREE.Vector3( xofs, 0, 0 ) );
-					word.add( threeObject );
-				}
-			}
-
-
 			const resultPhrase =  {
 				object: newWord,
-				
+
+				// Re-point the existing child meshes rather than rebuilding
+				// them.
+				//
+				// This used to remove every child and construct a new
+				// THREE.Mesh per character on every call, each with a freshly
+				// bound onBeforeRender and a fresh Vector3. The character
+				// geometry is cached, so it looked cheap -- but a new Mesh is a
+				// new RENDER OBJECT to the WebGPU backend, with its own bind
+				// group and uniform buffer allocated on the device, and those
+				// go away when the renderer disposes them rather than when the
+				// Mesh is collected. A clock line re-set once per animation
+				// frame is a few thousand device allocations a second.
+				//
+				// The meshes are interchangeable -- same material, and the
+				// geometry is a reference into the per-character cache -- so a
+				// character change is an assignment, and only a change in
+				// LENGTH adds or removes anything.
 				setText(text){
 					const o = this.object;
-					for( var i = o.children.length - 1; i >= 0; i--) {
-						o.remove(o.children[i]);
-					}
-
-
-					//newWord.userData = objectData;
-					for( var n = 0; n < text.length; n++ ) {
-						var ch = text.codePointAt(n);
+					let n = 0;
+					for( var i = 0; i < text.length; i++ ) {
+						const ch = text.codePointAt(i);
 						if( !voxelTypeCache[ch] ) {
 							renderChar(ch);
 						}
-						putch( o, n*(8*voxelUnitSize), ch );
+						const xofs = i*(8*voxelUnitSize);
+						for( const data of voxelTypeCache[ch] ) {
+							let mesh = o.children[n];
+							if( !mesh ) {
+								mesh = new THREE.Mesh( data.sector.solid_geometry.geometry, opts.shader );
+								mesh.onBeforeRender = data.sector.solid_geometry.updateUniforms.bind( mesh, opts );
+								o.add( mesh );
+							} else
+								mesh.geometry = data.sector.solid_geometry.geometry;
+							mesh.userData = { cluster:data.cluster, sector:data.sector };
+							mesh.position.set( xofs, 0, 0 );
+							n++;
+						}
 					}
-
-					
+					// Whatever a shorter string no longer needs.
+					for( var i = o.children.length - 1; i >= n; i-- )
+						o.remove( o.children[i] );
 				},
 				mouseOver( ray ) {
 					console.log( "detect if the mouse is voer this?" );

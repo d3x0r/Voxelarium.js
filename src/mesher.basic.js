@@ -669,7 +669,7 @@ Voxelarium.BasicMesher = function(  ) {
                                     // isosurface over them. Handing them to the other
                                     // pass means handing them to no pass: the front page
                                     // drew four meshes of zero vertices.
-                                    else if( !cluster.cubesOnly && !isCubeType( voxel ) )
+                                    else if( !cluster.uiCluster && !isCubeType( voxel ) )
                                         Draw = false;
 									else if( voxel.properties.Draw_TransparentRendering )
 										{ Draw = false; sector.Flag_Void_Transparent = false; }

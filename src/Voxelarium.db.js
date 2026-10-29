@@ -890,6 +890,29 @@ class Db  {
                 return null;
             })
         },
+		// The worlds this server offers, for a chooser. Resolves to [] rather
+		// than rejecting when there is no socket yet, so a caller can render an
+		// empty list instead of handling two kinds of nothing.
+		listWorlds() {
+			if( !db.websocket?.listWorlds ) return Promise.resolve( [] );
+			return db.websocket.listWorlds().catch( ( err )=>{
+				console.log( "could not list worlds:", err?.message || err );
+				return [];
+			} );
+		},
+		// Make a world and move into it. Same shape as loadWorld, including
+		// draining pendingSectors, because it is a loadWorld underneath.
+		createWorld( name, type ) {
+			if( !db.websocket?.createWorld )
+				return Promise.reject( new Error( "not connected" ) );
+			return db.websocket.createWorld( name, type ).then( ( world )=>{
+				db.world.id = world.id;
+				console.log( "created world:", world.id, world.type, "seed", world.seed );
+				const waiting = db.world.pendingSectors.splice( 0 );
+				for( const sector of waiting ) db.world.loadSector( sector );
+				return world;
+			} );
+		},
 		// Sectors requested before the world id arrives. The cluster is built
 		// during startup, well before loadWorld resolves, so without this every
 		// sector created in that window would be dropped and stay empty for the
