@@ -15,6 +15,7 @@ import {controls as nControls } from "./three.js/NaturalCamera.js"
 import {controls as gControls } from "./three.js/gameMouse.js"
 import {controls as coreControls } from "./src/controls.js"
 import {meshSector, meshSectorDual, BORDER} from "./src/meshers/sectorIsosurface.js"
+import {antialiasTextCluster} from "./src/textField.js"
 window.THREE = THREE;
 
 import ( "./Voxelarium.js" ).then ( (V)=>{
@@ -248,6 +249,12 @@ import ( "./Voxelarium.js" ).then ( (V)=>{
 				// two passes left broken, half-missing glyphs. It is worth having
 				// on something thicker than letters, so it stays a knob.
 				const BLUR = Number( new URLSearchParams( location.search ).get( "blur" ) ) || 0;
+
+				// How far the glyph distance field looks for an edge, in pixels.
+				// 3 covers the whole of an 8x8 character's neighbourhood; 0 is
+				// off, which gives back the binary field and its blobs.
+				const aaArg = new URLSearchParams( location.search ).get( "aa" );
+				const AA = aaArg === null ? 3 : Number( aaArg );
 				console.log( "[front] mesher:", [ "cube", "marching tetrahedra",
 					"dual marching tetrahedra" ][ SMOOTH ],
 					SMOOTH ? ( "blur " + BLUR ) : "" );
@@ -269,6 +276,11 @@ import ( "./Voxelarium.js" ).then ( (V)=>{
 				// selected. Every static text cluster on the page goes through
 				// here so the switch applies to all of them at once.
 				function dressCluster( cluster, faceGradient, edgeGradient ) {
+					// The font is an 8x8 bitmap, so its diagonals are stairs and a
+					// binary field meshes each step as its own blob. Give the
+					// glyph a distance field first; ?aa=0 turns it off, which is
+					// worth one look to see what the field was doing.
+					if( SMOOTH && AA ) antialiasTextCluster( cluster, AA );
 					cluster.SectorList.forEach( ( sector )=>{
 						if( SMOOTH ) {
 							// `outside` border: a text cluster is a finite body
