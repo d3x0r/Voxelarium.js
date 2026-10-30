@@ -731,8 +731,32 @@ function bytesToSector( sector, bytes, densBytes ) {
 	return true;
 }
 
+// ?user=<name> -- sign in as a named guest.
+//
+// A pawn is resolved by the ident in the connect URL: the server looks it up in
+// storage and reclaims it, or mints a new pawn when it has never seen it. The
+// ident is normally the id this client was given on its first ever connect, kept
+// in localStorage -- which is per ORIGIN, so two tabs of the same page are the
+// same player and there is no way to be two players on one machine. That is most
+// of what testing multiplayer means.
+//
+// A name here does two things: it is the ident offered for a first connect, so
+// the server makes a pawn for it, and it keys the slot that pawn's id is stored
+// under -- so ?user=alice and ?user=bob are two identities in one browser, each
+// as persistent as the default one, and neither disturbs it.
+//
+// It is a NAME, not a credential. It says who to be, not that you are allowed to
+// be them; the login service still decides what a connection may do.
+const guestName = ( () => {
+	const search = globalThis.location?.search || "";
+	const who = new URLSearchParams( search ).get( "user" );
+	// Keep it to something safe in a URL path -- it is spliced into one.
+	return who && /^[A-Za-z0-9_-]{1,32}$/.test( who ) ? who : null;
+} )();
+const playerSlot = guestName ? "playerId:" + guestName : "playerId";
+
 const l = {
-	playerId : localStorage.getItem( "playerId" ),
+	playerId : localStorage.getItem( playerSlot ),
 	serviceId : null,
 	requiredLoad : 0,
 }
@@ -1073,7 +1097,10 @@ class Db  {
 		// id; reject it explicitly so a localStorage file already holding it
 		// cannot keep asking the server for a pawn by that name.
 		const known = ( l.playerId && l.playerId !== "none" ) ? l.playerId : null;
-		const ident = known || info.svc.key[1];
+		// A guest name stands in for the service key on a FIRST connect, so the
+		// server mints a pawn for it instead of for whoever the service says we
+		// are. Once that pawn has an id, the id is what reclaims it.
+		const ident = known || guestName || info.svc.key[1];
 		const url = (location.protocol==="https:"?"wss://":"ws://") + addr + ":"
 			+ info.svc.addr.port + "/" + info.svc.key[0] + '/~' + ident;
 		console.log( "connecting as", known ? "known pawn " + ident : "new player" );
@@ -1143,7 +1170,7 @@ class Db  {
 		const msg = JSOX.parse( sack?evt:evt.data );
 		if( msg.op === "init" ) {
 			l.playerId = msg.id;
-			localStorage.setItem( "playerId", msg.id );
+			localStorage.setItem( playerSlot, msg.id );
 				if( "name" in msg )
 					this.player.on( "name", this.player.name = msg.name );
 				try {
@@ -1158,6 +1185,19 @@ class Db  {
 					if( msg.op === "playerGone" ) removePlayer( msg.id );
 					else updatePlayer( msg );
 				};
+				// A named guest wears its name, so the other players see who
+				// it is rather than whatever the service calls everyone.
+				//
+				// After the eval above, not before: setName goes through
+				// db.websocket.setName, which this very line of code is what
+				// installs.
+				if( guestName && msg.name !== guestName ) {
+					this.player.setName( guestName );
+					// setName only TELLS the server; the local name is set from
+					// the init reply and nothing echoes the change back, so
+					// without this the guest shows its old name to itself.
+					this.player.on( "name", this.player.name = guestName );
+				}
 				console.log( "Call oncomplete:", this.onComplete );
 				this.connected = true;
 				if( this.onComplete ) {

@@ -484,7 +484,12 @@ import ( "./Voxelarium.js" ).then ( (V)=>{
 				function enterWorld( p ) {
 					p.then( ( world )=>{
 						console.log( "entering world", world?.id );
-						location.href = "index2.html";
+						// Carry ?user= across. It decides WHICH player this is,
+						// so dropping it here would land a named guest in the
+						// editor as the default identity -- a different pawn, in
+						// a different world, with the world just chosen lost.
+						const who = new URLSearchParams( location.search ).get( "user" );
+						location.href = "index2.html" + ( who ? "?user=" + encodeURIComponent( who ) : "" );
 					} ).catch( ( err )=>{
 						console.log( "could not enter that world:", err?.message || err );
 					} );
