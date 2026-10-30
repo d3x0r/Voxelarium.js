@@ -306,20 +306,43 @@ export class Pawn {
 			// get a second one.
 			let id = msg.create ? null : ( msg.id || this.world_id );
 
+			let world = null;
 			if( id ) {
 				// Confirm the generator service still knows it before handing
 				// the client an id that will fail on every sector request.
-				const known = await worldgen.getWorld( id ).catch( () => null );
-				if( !known ) {
+				//
+				// "It said no" and "I could not ask" are NOT the same answer,
+				// and treating them alike destroyed worlds. getWorld REJECTS
+				// when the worldgen link is down or times out
+				// (server/worldgen.mjs fails everything in flight on close),
+				// and a catch that turned that into null sent this straight
+				// down the replacement path: a pawn that connected during a
+				// blip -- and the log shows blips, "worldgen: client gone 1006"
+				// -- had its perfectly good world swapped for a brand new one,
+				// and the new id was then STORED over it. That is the world
+				// churn, the orphaned asteroid worlds, and a player's edits
+				// left behind in a world nothing points at any more.
+				//
+				// So: a world back means use it, a null answer means it really
+				// is gone and a replacement is right, and a rejection means we
+				// do not know -- which is never grounds for discarding what the
+				// pawn already had.
+				try {
+					world = await worldgen.getWorld( id );
+				} catch( err ) {
+					console.warn( "pawn", this.id, "could not reach worldgen for",
+						id, "-", err.message, "- keeping the world, no replacement" );
+					this.send( { op:"world", error: "world service unavailable" } );
+					return;
+				}
+				if( !world ) {
 					console.warn( "pawn", this.id, "referenced unknown world", id,
 						"- creating a replacement" );
 					id = null;
 				}
 			}
 
-			let world;
-			if( id ) world = await worldgen.getWorld( id );
-			else {
+			if( !id ) {
 				world = await worldgen.createWorld( { type: msg.type || "asteroids",
 					name: msg.name } );
 				console.log( "pawn", this.id, "assigned new world", world.id );
