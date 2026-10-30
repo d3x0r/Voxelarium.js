@@ -106,7 +106,23 @@ class Db  {
 					pawn_ ? ( "pawn id=" + pawn_.id + " world=" + pawn_.world_id
 						+ " isPawn=" + ( pawn_ instanceof Pawn ) ) : pawn_ );
 				if( !pawn_ ) {
-					pawn = createPawn(db)
+					// createPawn finishes the connection ITSELF, once it has an
+					// id -- so this must not fall through to the call below.
+					//
+					// It used to. finishConnect ran twice for every new pawn:
+					// once here with pawn.id still undefined, registering
+					// l.pawns under the key `undefined`, and once more from
+					// createPawn's callback. Both calls did ws.on("message"),
+					// so the socket carried TWO handlers and every message from
+					// a new client was processed twice -- which is why a first
+					// connect produced "pawn msg: loadWorld" twice and created
+					// two worlds, handing the client the first and storing the
+					// second on the pawn. The next connect then came back in a
+					// world the client had never seen, and the first world was
+					// orphaned. A reclaimed pawn never showed any of it,
+					// because that path returns before this one.
+					pawn = createPawn(db);
+					return;
 				} else {
 					pawn = pawn_;
 					finishConnect( db, pawn );
@@ -121,7 +137,6 @@ class Db  {
 					pawn.send( { op:"init", code:code, name:pawn.name, id:pawn.id } );
 					return;
 				}
-				finishConnect( db, pawn );
 			};
 			l.storage.get( id[1] ).then( connectPawn ).catch(err=>{				
 				console.log( "Error getting object:", err );              		
