@@ -6,6 +6,7 @@ import {
 } from "three/tsl"
 import { Voxelarium } from "../Voxelarium.core.js"
 import mt2 from "./marchingtetrahedra2.js"
+import dmt3 from "./dualmarchingtetrahedra3.js"
 import { voxelTextureArray, layerOf } from "./voxelTextureArray.js"
 // NB voxelTextureArray's layerOf is a TEXTURE ARRAY layer; this one is which
 // mesher owns a voxel. Only the mesh-layer test is wanted here.
@@ -565,6 +566,151 @@ function blurField( field, passes ) {
 		const t = a; a = b; b = t;
 	}
 	if( a !== src ) src.set( a );
+}
+
+// The geometryHelper dual-marching-tetrahedra expects, collecting into plain
+// arrays instead of a GridGeometryBuffer.
+//
+// 3D3 does not return geometry -- it calls addPoint/addFace as it walks the
+// field and leaves the result in whatever it was given. Everything it passes is
+// what the other buffers already carry, just packed per call rather than per
+// attribute array, so the adapter only has to keep it.
+//
+// `types1` is a FLAG, not data: 3D3 tests for it to decide whether the helper
+// wants per-corner materials (six types and three deltas per face) or a single
+// normal. We want the per-corner path, which is the same information MT2
+// returns in types1/types2/deltas.
+function dualHelper() {
+	const pts = [], norms = [], faces = [];
+	return {
+		types1 : true,
+		// ( p, texture, uv, edgeColor, faceColor, normal, pow, useTexture,
+		//   flat, decal, modulous, type1, type2, typeDelta ) -> { id }
+		// The caller does `p.id = returned.id + 1` and later passes `id - 1` as
+		// a face corner, so this id is a plain 0-based index.
+		addPoint( p, tex, uv, ec, fc, n, pow, ut, flat, dt, mod, type1, type2, typeDelta ) {
+			const id = pts.length;
+			pts.push( [ p[0], p[1], p[2] ] );
+			norms.push( n ? [ n[0], n[1], n[2] ] : null );
+			return { id };
+		},
+		addFace( a, b, c, n, invert, faceTypes, faceDeltas ) {
+			faces.push( { a, b, c,
+				t : faceTypes ? faceTypes.slice() : [ 0,0,0,0,0,0 ],
+				d : faceDeltas ? faceDeltas.slice() : [ 0.5, 0.5, 0.5 ] } );
+			return faces.length - 1;
+		},
+		markDirty() {},
+		pts, norms, faces,
+	};
+}
+
+// Same as meshSector, through dual marching tetrahedra instead.
+//
+// The two differ in where the vertices come from -- MT2 puts one on each
+// crossed edge, the dual puts one per cell and joins them -- so this is the
+// comparison worth looking at, not a different way of drawing the same points.
+export function meshSectorDual( sector, opts = {} ) {
+	const border = opts.border || BORDER.outside;
+	const cluster = sector.cluster;
+	const s = cluster.voxelUnitSize;
+
+	const field = buildField( sector, border );
+	if( opts.blur > 0 ) blurField( field, opts.blur );
+
+	const helper = dualHelper();
+	dmt3( field.data, field.dims, {
+		geometryHelper : helper,
+		elements : { data: field.elem },
+		smoothShade : !!opts.smoothShade,
+	} );
+	if( !helper.faces.length ) return null;
+
+	const ox = sector.pos.x * field.NX * s;
+	const oy = sector.pos.y * field.NY * s;
+	const oz = sector.pos.z * field.NZ * s;
+
+	const n = helper.faces.length * 3;
+	const position = new Float32Array( n * 3 );
+	const color1 = new Float32Array( n * 3 );
+	const color2 = new Float32Array( n * 3 );
+	const edges  = new Float32Array( n * 3 );
+	const layers = new Float32Array( n * 2 );
+	const blend  = new Float32Array( n );
+	const edgeOn = new Float32Array( n );
+
+	// Per corner, 3D3 hands over the two materials of the crossed edge and how
+	// far along it the vertex sits -- the same triple MT2 reports per vertex,
+	// so the material resolution below is the same as meshSector's.
+	const weight = new Map();
+	const addCorner = ( t1, t2, f, into, scale ) => {
+		if( t1 ) into.set( t1, ( into.get( t1 ) || 0 ) + f * scale );
+		if( t2 ) into.set( t2, ( into.get( t2 ) || 0 ) + ( 1 - f ) * scale );
+	};
+
+	for( let fi = 0; fi < helper.faces.length; fi++ ) {
+		const face = helper.faces[ fi ];
+		const idx = [ face.a, face.b, face.c ];
+
+		weight.clear();
+		for( let c = 0; c < 3; c++ )
+			addCorner( face.t[ c*2 ], face.t[ c*2 + 1 ], face.d[ c ], weight, 1 );
+		let mA = 0, wA = -1, mB = 0, wB = -1;
+		for( const [ m, w ] of weight ) {
+			if( w > wA ) { mB = mA; wB = wA; mA = m; wA = w; }
+			else if( w > wB ) { mB = m; wB = w; }
+		}
+		if( !mB ) mB = mA;
+
+		const cA = typeColors( mA ), cB = typeColors( mB );
+		const lA = layerOf( mA ), lB = layerOf( mB );
+		const ec = cA.edge;
+		const eon = cA.hasEdge ? 1 : 0;
+
+		for( let c = 0; c < 3; c++ ) {
+			const v = helper.pts[ idx[ c ] ];
+			const o = fi * 3 + c;
+			if( !v ) continue;
+			position[ o*3 + 0 ] = ox + ( v[0] - 0.5 ) * s;
+			position[ o*3 + 1 ] = oy + ( v[1] - 0.5 ) * s;
+			position[ o*3 + 2 ] = oz + ( v[2] - 0.5 ) * s;
+
+			color1[ o*3 + 0 ] = cA.face[0];
+			color1[ o*3 + 1 ] = cA.face[1];
+			color1[ o*3 + 2 ] = cA.face[2];
+			color2[ o*3 + 0 ] = cB.face[0];
+			color2[ o*3 + 1 ] = cB.face[1];
+			color2[ o*3 + 2 ] = cB.face[2];
+			edges[ o*3 + 0 ] = ec[0];
+			edges[ o*3 + 1 ] = ec[1];
+			edges[ o*3 + 2 ] = ec[2];
+
+			layers[ o*2 + 0 ] = lA;
+			layers[ o*2 + 1 ] = lB;
+
+			let b = 0;
+			if( mB !== mA ) {
+				weight.clear();
+				addCorner( face.t[ c*2 ], face.t[ c*2 + 1 ], face.d[ c ], weight, 1 );
+				const a = weight.get( mA ) || 0, bb = weight.get( mB ) || 0;
+				if( a + bb > 0 ) b = bb / ( a + bb );
+			}
+			blend[ o ] = b;
+			edgeOn[ o ] = eon;
+		}
+	}
+
+	const geometry = new THREE.BufferGeometry();
+	geometry.setAttribute( "position", new THREE.BufferAttribute( position, 3 ) );
+	geometry.setAttribute( "color", new THREE.BufferAttribute( color1, 3 ) );
+	geometry.setAttribute( "color2", new THREE.BufferAttribute( color2, 3 ) );
+	geometry.setAttribute( "edgeColor", new THREE.BufferAttribute( edges, 3 ) );
+	geometry.setAttribute( "matLayer", new THREE.BufferAttribute( layers, 2 ) );
+	geometry.setAttribute( "matBlend", new THREE.BufferAttribute( blend, 1 ) );
+	geometry.setAttribute( "edgeOn", new THREE.BufferAttribute( edgeOn, 1 ) );
+	geometry.computeVertexNormals();
+
+	return geometry;
 }
 
 // Mesh a sector into a THREE.BufferGeometry positioned in CLUSTER space, to

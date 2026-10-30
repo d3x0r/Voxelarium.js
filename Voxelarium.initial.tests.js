@@ -14,7 +14,7 @@ import {controls as oControls } from "./three.js/orbit_controls.js"
 import {controls as nControls } from "./three.js/NaturalCamera.js"
 import {controls as gControls } from "./three.js/gameMouse.js"
 import {controls as coreControls } from "./src/controls.js"
-import {meshSector, BORDER, isoMaterial} from "./src/meshers/sectorIsosurface.js"
+import {meshSector, meshSectorDual, BORDER, isoMaterial} from "./src/meshers/sectorIsosurface.js"
 window.THREE = THREE;
 
 import ( "./Voxelarium.js" ).then ( (V)=>{
@@ -228,19 +228,13 @@ import ( "./Voxelarium.js" ).then ( (V)=>{
 				// The letters are a fair test bed: one voxel deep, lots of
 				// corners, and a shape you already know the right answer for.
 				//
-				// 2 is not wired. The DMT 3D3 mesher does not RETURN geometry
-				// the way MT2 does -- it writes into an opts.geometryHelper
-				// (addPoint / addFace / types / markDirty) belonging to the
-				// DualMarchingTetrahedra repo -- so it needs an adapter, not a
-				// call. It says so and falls back rather than drawing nothing.
-				let SMOOTH = Number( new URLSearchParams( location.search ).get( "smooth" ) ) || 0;
-				if( SMOOTH === 2 ) {
-					console.log( "smooth=2 (dual marching tetrahedra) is not wired yet:"
-						+ " 3D3 fills an opts.geometryHelper instead of returning"
-						+ " vertices, so it needs an adapter. Falling back to the"
-						+ " cube mesher." );
-					SMOOTH = 0;
-				}
+				// The two isosurface options are not two ways of drawing the
+				// same points. MT2 puts a vertex on every crossed EDGE, so its
+				// surface passes through the cell faces; the dual puts one per
+				// CELL and joins them, so its surface runs between voxel
+				// centres and comes out inset by half a voxel. That difference
+				// is the thing to look at.
+				const SMOOTH = Number( new URLSearchParams( location.search ).get( "smooth" ) ) || 0;
 				// Letters are built from types, so their field is +-1 and every
 				// crossing lands on a cell face -- marching tetrahedra would
 				// then draw very nearly what the cube mesher draws. ?blur=N
@@ -250,7 +244,7 @@ import ( "./Voxelarium.js" ).then ( (V)=>{
 				const BLUR = blurArg === null ? 2 : Number( blurArg );
 				console.log( "[front] mesher:", [ "cube", "marching tetrahedra",
 					"dual marching tetrahedra" ][ SMOOTH ],
-					SMOOTH === 1 ? ( "blur " + BLUR ) : "" );
+					SMOOTH ? ( "blur " + BLUR ) : "" );
 
 				// One material per voxel size -- the iso material bakes the size
 				// in, and the page draws text at three different scales.
@@ -265,12 +259,13 @@ import ( "./Voxelarium.js" ).then ( (V)=>{
 				// here so the switch applies to all of them at once.
 				function dressCluster( cluster, faceGradient, edgeGradient ) {
 					cluster.SectorList.forEach( ( sector )=>{
-						if( SMOOTH === 1 ) {
+						if( SMOOTH ) {
 							// `outside` border: a text cluster is a finite body
 							// with nothing beyond it, and it has no neighbours to
 							// read -- so capping itself is the truth here, not a
 							// placeholder.
-							const geo = meshSector( sector,
+							const mesh = SMOOTH === 2 ? meshSectorDual : meshSector;
+							const geo = mesh( sector,
 							{ border: BORDER.outside, blur: BLUR } );
 							if( !geo ) return;
 							cluster.THREE_solid.add( sector.THREE_solid =
