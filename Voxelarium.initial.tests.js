@@ -14,7 +14,7 @@ import {controls as oControls } from "./three.js/orbit_controls.js"
 import {controls as nControls } from "./three.js/NaturalCamera.js"
 import {controls as gControls } from "./three.js/gameMouse.js"
 import {controls as coreControls } from "./src/controls.js"
-import {meshSector, meshSectorDual, BORDER, isoMaterial} from "./src/meshers/sectorIsosurface.js"
+import {meshSector, meshSectorDual, BORDER} from "./src/meshers/sectorIsosurface.js"
 window.THREE = THREE;
 
 import ( "./Voxelarium.js" ).then ( (V)=>{
@@ -252,23 +252,18 @@ import ( "./Voxelarium.js" ).then ( (V)=>{
 					"dual marching tetrahedra" ][ SMOOTH ],
 					SMOOTH ? ( "blur " + BLUR ) : "" );
 
-				if( SMOOTH ) {
-					// The isosurface material is LIT -- a MeshStandardNodeMaterial
-					// -- and the only light this page ever made went into `scene`,
-					// which holds nothing. So the letters meshed, drew, and came
-					// out black on black: geometry with thousands of vertices and
-					// an empty screen.
-					scene2.add( new THREE.AmbientLight( 0xffffff, 0.8 ) );
-					const key = new THREE.DirectionalLight( 0xffffff, 2.5 );
-					key.position.set( 0.3, 0.6, 1 );
-					scene2.add( key );
-				}
-
-				// isoMaterial keeps ONE material and hands the same one back --
-				// the voxel size it bakes in comes from whoever calls it first.
-				// The page draws text at three scales, so the grid overlay is
-				// sized for the first of them on all of them.
-				const isoMatFor = ( size )=> isoMaterial( size );
+				// NOT sectorIsosurface's isoMaterial. That one colours by voxel
+				// TYPE -- type colours, the texture array, triplanar sampling --
+				// which is right for the world and wrong for this page, whose
+				// whole look is one face colour and one edge colour animated by a
+				// gradient. It is also lit, so it needed lights this page never
+				// had and drew black on black until they were added.
+				//
+				// Voxelarium.IsoShaderMono is the mono material for an
+				// isosurface: the same two uniforms, with the cell grid derived
+				// from position rather than read from in_Modulous. So smooth
+				// letters shade like the cube letters and keep their gradients.
+				const isoMatFor = ( size )=> Voxelarium.IsoShaderMono( size );
 
 				// Build the meshes for one text cluster, whichever mesher is
 				// selected. Every static text cluster on the page goes through
@@ -284,8 +279,20 @@ import ( "./Voxelarium.js" ).then ( (V)=>{
 							const geo = mesh( sector,
 							{ border: BORDER.outside, blur: BLUR } );
 							if( !geo ) return;
+							const mat = isoMatFor( cluster.voxelUnitSize );
 							cluster.THREE_solid.add( sector.THREE_solid =
-								new THREE.Mesh( geo, isoMatFor( cluster.voxelUnitSize ) ) );
+								new THREE.Mesh( geo, mat ) );
+							// Same pair of gradients, written the same way the
+							// mono buffer writes them for the cube path -- and
+							// read off the SECTOR each frame, because that is
+							// where the hover handlers swap them.
+							sector.faceGradient = faceGradient;
+							sector.edgeGradient = edgeGradient;
+							sector.THREE_solid.onBeforeRender = ()=>{
+								const f = sector.faceGradient, e = sector.edgeGradient;
+								if( f ) mat.uniforms.in_FaceColor.value = f.getValue();
+								if( e ) mat.uniforms.in_Color.value = e.getValue();
+							};
 							return;
 						}
 						basicMesher.MakeSectorRenderingData( sector );
