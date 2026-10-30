@@ -255,6 +255,22 @@ import ( "./Voxelarium.js" ).then ( (V)=>{
 				// off, which gives back the binary field and its blobs.
 				const aaArg = new URLSearchParams( location.search ).get( "aa" );
 				const AA = aaArg === null ? 3 : Number( aaArg );
+
+				// How much to dilate the glyph, in pixels. A font stroke is one
+				// pixel wide, and marching tetrahedra pinches a one-pixel feature
+				// apart where it runs across the cell parity -- which is why the
+				// X breaks on one arm and not the other.
+				//
+				// Measured on the X in the title: at 0 the arms are four
+				// separate diamonds; at 0.25 and 0.35 they are still beads
+				// touching at their corners; at 0.5 both diagonals are solid
+				// strokes. The counters pay for it -- the hole in the o is nearly
+				// gone by 0.5 -- so this is a blunt instrument, and the default
+				// is the end of it that keeps letters CONNECTED, because a broken
+				// letter reads worse than a bold one. ?fat=0.25 gets the counters
+				// back and the beads with them.
+				const fatArg = new URLSearchParams( location.search ).get( "fat" );
+				const FAT = fatArg === null ? 0.5 : Number( fatArg );
 				console.log( "[front] mesher:", [ "cube", "marching tetrahedra",
 					"dual marching tetrahedra" ][ SMOOTH ],
 					SMOOTH ? ( "blur " + BLUR ) : "" );
@@ -280,7 +296,7 @@ import ( "./Voxelarium.js" ).then ( (V)=>{
 					// binary field meshes each step as its own blob. Give the
 					// glyph a distance field first; ?aa=0 turns it off, which is
 					// worth one look to see what the field was doing.
-					if( SMOOTH && AA ) antialiasTextCluster( cluster, AA );
+					if( SMOOTH && AA ) antialiasTextCluster( cluster, AA, FAT );
 					cluster.SectorList.forEach( ( sector )=>{
 						if( SMOOTH ) {
 							// `outside` border: a text cluster is a finite body

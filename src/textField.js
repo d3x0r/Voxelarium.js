@@ -24,12 +24,27 @@ import { Voxelarium } from "./Voxelarium.core.js"
 //
 // 2D on purpose: these clusters are one voxel deep, and the depth is a slab
 // that the border ring already caps. Distances are measured in the XY plane.
-export function antialiasTextCluster( cluster, radius = 3 ) {
+// `bias` dilates the glyph: the field is a signed distance, so adding a
+// constant to it moves the surface outward by that much, everywhere and
+// evenly.
+//
+// It is here because of what marching tetrahedra does to a THIN feature. Each
+// cell is split into tets by a parity -- (x+y+z)&1 in MT2's inner loop -- and
+// the two orientations cut a cell along opposite diagonals. A stroke one pixel
+// wide has no waist to spare: where it runs along the parity's own diagonal it
+// meshes solidly, and where it runs across it the surface can pinch off between
+// two tets and the stroke breaks. An X breaks on one of its two arms and not
+// the other, which is the giveaway that it is the parity and not the glyph.
+//
+// Half a pixel of dilation gives the waist something to lose. It fattens the
+// whole glyph, which is the trade: thin strokes stay connected, counters (the
+// hole in an A) get smaller.
+export function antialiasTextCluster( cluster, radius = 3, bias = 0 ) {
 	for( const sector of cluster.SectorList )
-		antialiasTextSector( sector, radius );
+		antialiasTextSector( sector, radius, bias );
 }
 
-export function antialiasTextSector( sector, radius = 3 ) {
+export function antialiasTextSector( sector, radius = 3, bias = 0 ) {
 	const cluster = sector.cluster;
 	const NX = cluster.sectorSizeX, NY = cluster.sectorSizeY, NZ = cluster.sectorSizeZ;
 	const voidType = Voxelarium.Voxels.types[ 0 ];
@@ -64,7 +79,7 @@ export function antialiasTextSector( sector, radius = 3 ) {
 				// binary field put it: a solid cell against an empty one reads
 				// +0.5 and -0.5, crossing at the midpoint, so a straight edge
 				// lands exactly where it did before. Only the diagonals move.
-				let v = ( best - 0.5 ) * ( solid ? 1 : -1 );
+				let v = ( best - 0.5 ) * ( solid ? 1 : -1 ) + bias;
 				if( v > 1 ) v = 1;
 				if( v < -1 ) v = -1;
 				// Never exactly zero -- the isosurface reads 0 as "no field,
