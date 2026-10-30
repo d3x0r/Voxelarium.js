@@ -411,10 +411,12 @@ export const BORDER = {
 // voxel short on every face. Sample i corresponds to voxel (i-1).
 export function buildField( sector, border = BORDER.outside ) {
 	const cluster = sector.cluster;
-	const N = cluster.sectorSizeX;      // cubic sectors assumed, as elsewhere
-	const D = N + 2;
-	const data = new Float32Array( D * D * D );
-	const elem = new Uint16Array( D * D * D );
+	// Per axis, not one N. World sectors are cubic, but a cluster need not be:
+	// the front page's text clusters are 80 x 8 x 1, one voxel deep.
+	const NX = cluster.sectorSizeX, NY = cluster.sectorSizeY, NZ = cluster.sectorSizeZ;
+	const DX = NX + 2, DY = NY + 2, DZ = NZ + 2;
+	const data = new Float32Array( DX * DY * DZ );
+	const elem = new Uint16Array( DX * DY * DZ );
 
 	const types = Voxelarium.Voxels.types;
 	const voidType = types[ 0 ];
@@ -450,19 +452,21 @@ export function buildField( sector, border = BORDER.outside ) {
 		return found;
 	};
 
-	for( let z = 0; z < D; z++ ) {
-		for( let y = 0; y < D; y++ ) {
-			for( let x = 0; x < D; x++ ) {
-				const di = ( z * D + y ) * D + x;
+	for( let z = 0; z < DZ; z++ ) {
+		for( let y = 0; y < DY; y++ ) {
+			for( let x = 0; x < DX; x++ ) {
+				// x fastest, then y, then z -- the order MT2 indexes with
+				// (z*dim0*dim1 + y*dim0 + x).
+				const di = ( z * DY + y ) * DX + x;
 				const vx = x - 1, vy = y - 1, vz = z - 1;
 
 				// Border ring: read the neighbouring sector so the two surfaces
 				// continue into each other instead of each capping itself.
 				let from = sector, lx = vx, ly = vy, lz = vz;
-				if( vx < 0 || vy < 0 || vz < 0 || vx >= N || vy >= N || vz >= N ) {
-					const sx = vx < 0 ? -1 : vx >= N ? 1 : 0;
-					const sy = vy < 0 ? -1 : vy >= N ? 1 : 0;
-					const sz = vz < 0 ? -1 : vz >= N ? 1 : 0;
+				if( vx < 0 || vy < 0 || vz < 0 || vx >= NX || vy >= NY || vz >= NZ ) {
+					const sx = vx < 0 ? -1 : vx >= NX ? 1 : 0;
+					const sy = vy < 0 ? -1 : vy >= NY ? 1 : 0;
+					const sz = vz < 0 ? -1 : vz >= NZ ? 1 : 0;
 					const near = neighbourAt( sx, sy, sz );
 					if( !near || !near.data?.data ) {
 						// Not loaded. `open` would mean skipping the cells that
@@ -472,7 +476,7 @@ export function buildField( sector, border = BORDER.outside ) {
 						continue;
 					}
 					from = near;
-					lx = vx - sx * N; ly = vy - sy * N; lz = vz - sz * N;
+					lx = vx - sx * NX; ly = vy - sy * NY; lz = vz - sz * NZ;
 				}
 
 				const si = from.getOffset( lx, ly, lz );
@@ -528,7 +532,39 @@ export function buildField( sector, border = BORDER.outside ) {
 		}
 	}
 
-	return { data, elem, dims: [ D, D, D ], N };
+	return { data, elem, dims: [ DX, DY, DZ ], N: NX, NX, NY, NZ };
+}
+
+// Round off a field in place, N passes of a 7-tap average.
+//
+// Only useful where the field is BINARY. A generated world carries real
+// densities and its surface already sits wherever the generator put it; but a
+// field built from types alone is +-1, so every crossing lands exactly halfway
+// between two samples -- on a cell face -- and marching tetrahedra then draws
+// the same shape the cube mesher does, give or take the diagonal chamfers its
+// tessellation puts on corners. Averaging gives the crossings somewhere else to
+// be. It also shrinks the shape at convex corners, which is the rounding.
+//
+// The border ring is left alone: it is what makes the mesh watertight, and
+// pulling it toward its neighbours opens the cap.
+function blurField( field, passes ) {
+	const [ DX, DY, DZ ] = field.dims;
+	const src = field.data;
+	let a = src, b = new Float32Array( src.length );
+	for( let p = 0; p < passes; p++ ) {
+		b.set( a );
+		for( let z = 1; z < DZ - 1; z++ )
+			for( let y = 1; y < DY - 1; y++ )
+				for( let x = 1; x < DX - 1; x++ ) {
+					const i = ( z * DY + y ) * DX + x;
+					b[ i ] = ( a[ i ]
+						+ a[ i - 1 ] + a[ i + 1 ]
+						+ a[ i - DX ] + a[ i + DX ]
+						+ a[ i - DX * DY ] + a[ i + DX * DY ] ) / 7;
+				}
+		const t = a; a = b; b = t;
+	}
+	if( a !== src ) src.set( a );
 }
 
 // Mesh a sector into a THREE.BufferGeometry positioned in CLUSTER space, to
@@ -544,18 +580,19 @@ export function meshSector( sector, opts = {} ) {
 	const border = opts.border || BORDER.outside;
 	const cluster = sector.cluster;
 	const s = cluster.voxelUnitSize;
-	const N = cluster.sectorSizeX;
 
 	const field = buildField( sector, border );
+	if( opts.blur > 0 ) blurField( field, opts.blur );
 	const result = mt2( field.data, field.dims, { elements: { data: field.elem } } );
 
 	const verts = result.vertices;
 	if( !verts.length ) return null;
 
 	// Sector origin in cluster space, same expression the cube mesher uses.
-	const ox = sector.pos.x * N * s;
-	const oy = sector.pos.y * N * s;
-	const oz = sector.pos.z * N * s;
+	// Per axis, because a cluster need not be cubic -- see buildField.
+	const ox = sector.pos.x * field.NX * s;
+	const oy = sector.pos.y * field.NY * s;
+	const oz = sector.pos.z * field.NZ * s;
 
 	// NON-INDEXED, one vertex per triangle corner.
 	//

@@ -14,6 +14,7 @@ import {controls as oControls } from "./three.js/orbit_controls.js"
 import {controls as nControls } from "./three.js/NaturalCamera.js"
 import {controls as gControls } from "./three.js/gameMouse.js"
 import {controls as coreControls } from "./src/controls.js"
+import {meshSector, BORDER, isoMaterial} from "./src/meshers/sectorIsosurface.js"
 window.THREE = THREE;
 
 import ( "./Voxelarium.js" ).then ( (V)=>{
@@ -220,6 +221,73 @@ import ( "./Voxelarium.js" ).then ( (V)=>{
 				var basicMesher = Voxelarium.BasicMesher(  );
 				let line = 0.5;
 
+				// Which mesher draws the letters. ?smooth=0 is the cube mesher
+				// (the default, and what this page has always used), 1 is
+				// marching tetrahedra, 2 is dual marching tetrahedra.
+				//
+				// The letters are a fair test bed: one voxel deep, lots of
+				// corners, and a shape you already know the right answer for.
+				//
+				// 2 is not wired. The DMT 3D3 mesher does not RETURN geometry
+				// the way MT2 does -- it writes into an opts.geometryHelper
+				// (addPoint / addFace / types / markDirty) belonging to the
+				// DualMarchingTetrahedra repo -- so it needs an adapter, not a
+				// call. It says so and falls back rather than drawing nothing.
+				let SMOOTH = Number( new URLSearchParams( location.search ).get( "smooth" ) ) || 0;
+				if( SMOOTH === 2 ) {
+					console.log( "smooth=2 (dual marching tetrahedra) is not wired yet:"
+						+ " 3D3 fills an opts.geometryHelper instead of returning"
+						+ " vertices, so it needs an adapter. Falling back to the"
+						+ " cube mesher." );
+					SMOOTH = 0;
+				}
+				// Letters are built from types, so their field is +-1 and every
+				// crossing lands on a cell face -- marching tetrahedra would
+				// then draw very nearly what the cube mesher draws. ?blur=N
+				// rounds the field first so there is something to compare; 0
+				// shows the unfiltered result.
+				const blurArg = new URLSearchParams( location.search ).get( "blur" );
+				const BLUR = blurArg === null ? 2 : Number( blurArg );
+				console.log( "[front] mesher:", [ "cube", "marching tetrahedra",
+					"dual marching tetrahedra" ][ SMOOTH ],
+					SMOOTH === 1 ? ( "blur " + BLUR ) : "" );
+
+				// One material per voxel size -- the iso material bakes the size
+				// in, and the page draws text at three different scales.
+				const isoMats = new Map();
+				const isoMatFor = ( size )=> {
+					if( !isoMats.has( size ) ) isoMats.set( size, isoMaterial( size ) );
+					return isoMats.get( size );
+				};
+
+				// Build the meshes for one text cluster, whichever mesher is
+				// selected. Every static text cluster on the page goes through
+				// here so the switch applies to all of them at once.
+				function dressCluster( cluster, faceGradient, edgeGradient ) {
+					cluster.SectorList.forEach( ( sector )=>{
+						if( SMOOTH === 1 ) {
+							// `outside` border: a text cluster is a finite body
+							// with nothing beyond it, and it has no neighbours to
+							// read -- so capping itself is the truth here, not a
+							// placeholder.
+							const geo = meshSector( sector,
+							{ border: BORDER.outside, blur: BLUR } );
+							if( !geo ) return;
+							cluster.THREE_solid.add( sector.THREE_solid =
+								new THREE.Mesh( geo, isoMatFor( cluster.voxelUnitSize ) ) );
+							return;
+						}
+						basicMesher.MakeSectorRenderingData( sector );
+						cluster.THREE_solid.add( sector.THREE_solid =
+							new THREE.Mesh( sector.solid_geometry.geometry, geometryShaderMono ) );
+						sector.THREE_solid.onBeforeRender =
+							sector.solid_geometry.updateUniforms.bind( sector.THREE_solid, sector );
+						sector.faceGradient = faceGradient;
+						sector.edgeGradient = edgeGradient;
+						sector.solid_geometry.geometry.uniforms.edge_only = 0;
+					} );
+				}
+
 
 				var words1 = voxelUniverse.createTextCluster( "Voxelarium", Voxelarium.Voxels.BlackRockType, basicMesher, Voxelarium.Fonts.TI99, 1.0/80.0 );
 				clusters.push( words1 );
@@ -228,31 +296,14 @@ import ( "./Voxelarium.js" ).then ( (V)=>{
 
 				scene2.add(words1.THREE_solid );
 					words1.THREE_solid.position.add( new THREE.Vector3(-1, line, 0 ));
-				words1.SectorList.forEach( (sector)=>{
-					basicMesher.MakeSectorRenderingData( sector );
-					words1.THREE_solid.add( sector.THREE_solid = new THREE.Mesh( sector.solid_geometry.geometry, geometryShaderMono ) )
-					sector.THREE_solid.onBeforeRender = sector.solid_geometry.updateUniforms.bind( sector.THREE_solid, {
-							faceGradient : titleFaceGradient,
-							edgeGradient : titleEdgeGradient
-						} );
-
-
-					sector.THREE_solid.position.add( new THREE.Vector3(0, offset, 0 ));
-				})
+				dressCluster( words1, titleFaceGradient, titleEdgeGradient );
 				line -= 4/25.0;
 
 				var words1 = voxelUniverse.createTextCluster( "Blackvoxel", Voxelarium.Voxels.BlackRockType, basicMesher, Voxelarium.Fonts.TI99, 1.0/80.0 );
 				clusters.push( words1 );
 				scene2.add(words1.THREE_solid );
 					words1.THREE_solid.position.add( new THREE.Vector3(-1, line, 0 ));
-				words1.SectorList.forEach( (sector)=>{
-					basicMesher.MakeSectorRenderingData( sector );
-					words1.THREE_solid.add( sector.THREE_solid = new THREE.Mesh( sector.solid_geometry.geometry, geometryShaderMono ) )
-					sector.faceGradient = blackGradient
-					sector.edgeGradient = blueGlow
-					sector.THREE_solid.onBeforeRender = sector.solid_geometry.updateUniforms.bind( sector.THREE_solid, sector );
-					sector.THREE_solid.position.add( new THREE.Vector3( 0, offset, 0 ));
-				})
+				dressCluster( words1, blackGradient, blueGlow );
 				line -= 4/25.0;
 
 				const menuItem_PlayGame = voxelUniverse.createTextCluster( "Play Game", Voxelarium.Voxels.BlackRockType, basicMesher, Voxelarium.Fonts.TI99, 1.0/80.0 );
@@ -273,17 +324,7 @@ import ( "./Voxelarium.js" ).then ( (V)=>{
 				} );
 				scene2.add(menuItem_PlayGame.THREE_solid );
 				menuItem_PlayGame.THREE_solid.position.add( new THREE.Vector3(-1, line, 0 ));
-				menuItem_PlayGame.SectorList.forEach( (sector)=>{
-					basicMesher.MakeSectorRenderingData( sector );
-					menuItem_PlayGame.THREE_solid.add( sector.THREE_solid = new THREE.Mesh( sector.solid_geometry.geometry, geometryShaderMono ) )
-					sector.THREE_solid.onBeforeRender = sector.solid_geometry.updateUniforms.bind( sector.THREE_solid, sector );
-					sector.faceGradient = rainGlow
-					sector.edgeGradient = whiteGradient
-
-					sector.solid_geometry.geometry.uniforms.in_FaceColor = new THREE.Vector4( 0.4, 0.8, 1, 1 );
-					sector.solid_geometry.geometry.uniforms.edge_only = 0;
-					sector.THREE_solid.position.add( new THREE.Vector3( 0, offset, 0 ));
-				})
+				dressCluster( menuItem_PlayGame, rainGlow, whiteGradient );
 				line -= 4/25.0;
 
 				var detailsize = (1.0/80.0)*0.25;
@@ -319,17 +360,7 @@ import ( "./Voxelarium.js" ).then ( (V)=>{
 				} );
 				scene2.add(menuItem_EnterName.THREE_solid );
 					menuItem_EnterName.THREE_solid.position.add( new THREE.Vector3(-1, line, 0 ));
-				menuItem_EnterName.SectorList.forEach( (sector)=>{
-					basicMesher.MakeSectorRenderingData( sector );
-					menuItem_EnterName.THREE_solid.add( sector.THREE_solid = new THREE.Mesh( sector.solid_geometry.geometry, geometryShaderMono ) )
-					sector.THREE_solid.onBeforeRender = sector.solid_geometry.updateUniforms.bind( sector.THREE_solid, sector );
-					sector.faceGradient = rainGlow
-					sector.edgeGradient = whiteGradient
-
-					sector.solid_geometry.geometry.uniforms.in_FaceColor = new THREE.Vector4( 0.4, 0.8, 1, 1 );
-					sector.solid_geometry.geometry.uniforms.edge_only = 0;
-					sector.THREE_solid.position.add( new THREE.Vector3( 0, offset, 0 ));
-				})
+				dressCluster( menuItem_EnterName, rainGlow, whiteGradient );
 				line -= 4/25.0;
 
 				const playerName = renderVoxelWords( Voxelarium.db.player.name, -1, line +offset, 1/80 );
@@ -396,16 +427,7 @@ import ( "./Voxelarium.js" ).then ( (V)=>{
 					if( onClick ) row.on( "click", onClick );
 					scene2.add( row.THREE_solid );
 					row.THREE_solid.position.add( new THREE.Vector3( -1, y, 0 ) );
-					row.SectorList.forEach( ( sector )=>{
-						basicMesher.MakeSectorRenderingData( sector );
-						row.THREE_solid.add( sector.THREE_solid =
-							new THREE.Mesh( sector.solid_geometry.geometry, geometryShaderMono ) );
-						sector.THREE_solid.onBeforeRender =
-							sector.solid_geometry.updateUniforms.bind( sector.THREE_solid, sector );
-						sector.faceGradient = blackGradient;
-						sector.edgeGradient = idle;
-						sector.solid_geometry.geometry.uniforms.edge_only = 0;
-					} );
+					dressCluster( row, blackGradient, idle );
 					return row;
 				}
 
