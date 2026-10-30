@@ -111,18 +111,21 @@ import ( "./Voxelarium.js" ).then ( (V)=>{
 			renderer.setSize( window.innerWidth, window.innerHeight );
 			supportsExtension = true;
 
+			// edge_only lives on the CUBE mesher's geometry, and only sectors
+			// the cube mesher built have a solid_geometry at all -- an
+			// isosurface sector leaves it null, so ?smooth=1 and 2 threw here
+			// on the first frame, inside the glow pre-pass. The iso material
+			// has its own edge handling and wants nothing from this.
+			const edgeOnly = ( value )=> ()=> {
+				clusters.forEach( (cluster)=>{ cluster.SectorList.forEach( (sector)=>{
+					const g = sector.solid_geometry?.geometry;
+					if( g?.uniforms ) g.uniforms.edge_only = value;
+				})})
+			};
 			glow.makeComposers( renderer, scene
-				, ()=>{
-					clusters.forEach( (cluster)=>{ cluster.SectorList.forEach( (sector)=>{
-						sector.solid_geometry.geometry.uniforms.edge_only = 0;
-					})})
-				}
+				, edgeOnly( 0 )
 				, scene2
-				, ()=>{
-					clusters.forEach( (cluster)=>{ cluster.SectorList.forEach( (sector)=>{
-						sector.solid_geometry.geometry.uniforms.edge_only = 1;
-					})})
-				}
+				, edgeOnly( 1 )
 			);
 
 			document.body.appendChild( renderer.domElement );
@@ -240,19 +243,32 @@ import ( "./Voxelarium.js" ).then ( (V)=>{
 				// then draw very nearly what the cube mesher draws. ?blur=N
 				// rounds the field first so there is something to compare; 0
 				// shows the unfiltered result.
-				const blurArg = new URLSearchParams( location.search ).get( "blur" );
-				const BLUR = blurArg === null ? 2 : Number( blurArg );
+				// Default 0. Blur rounds a binary field, but a font stroke is ONE
+				// voxel wide and a single pass already takes a lot of it away --
+				// two passes left broken, half-missing glyphs. It is worth having
+				// on something thicker than letters, so it stays a knob.
+				const BLUR = Number( new URLSearchParams( location.search ).get( "blur" ) ) || 0;
 				console.log( "[front] mesher:", [ "cube", "marching tetrahedra",
 					"dual marching tetrahedra" ][ SMOOTH ],
 					SMOOTH ? ( "blur " + BLUR ) : "" );
 
-				// One material per voxel size -- the iso material bakes the size
-				// in, and the page draws text at three different scales.
-				const isoMats = new Map();
-				const isoMatFor = ( size )=> {
-					if( !isoMats.has( size ) ) isoMats.set( size, isoMaterial( size ) );
-					return isoMats.get( size );
-				};
+				if( SMOOTH ) {
+					// The isosurface material is LIT -- a MeshStandardNodeMaterial
+					// -- and the only light this page ever made went into `scene`,
+					// which holds nothing. So the letters meshed, drew, and came
+					// out black on black: geometry with thousands of vertices and
+					// an empty screen.
+					scene2.add( new THREE.AmbientLight( 0xffffff, 0.8 ) );
+					const key = new THREE.DirectionalLight( 0xffffff, 2.5 );
+					key.position.set( 0.3, 0.6, 1 );
+					scene2.add( key );
+				}
+
+				// isoMaterial keeps ONE material and hands the same one back --
+				// the voxel size it bakes in comes from whoever calls it first.
+				// The page draws text at three scales, so the grid overlay is
+				// sized for the first of them on all of them.
+				const isoMatFor = ( size )=> isoMaterial( size );
 
 				// Build the meshes for one text cluster, whichever mesher is
 				// selected. Every static text cluster on the page goes through

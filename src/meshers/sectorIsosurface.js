@@ -551,6 +551,7 @@ export function buildField( sector, border = BORDER.outside ) {
 function blurField( field, passes ) {
 	const [ DX, DY, DZ ] = field.dims;
 	const src = field.data;
+	const planeStride = DX * DY;
 	let a = src, b = new Float32Array( src.length );
 	for( let p = 0; p < passes; p++ ) {
 		b.set( a );
@@ -558,10 +559,20 @@ function blurField( field, passes ) {
 			for( let y = 1; y < DY - 1; y++ )
 				for( let x = 1; x < DX - 1; x++ ) {
 					const i = ( z * DY + y ) * DX + x;
-					b[ i ] = ( a[ i ]
-						+ a[ i - 1 ] + a[ i + 1 ]
-						+ a[ i - DX ] + a[ i + DX ]
-						+ a[ i - DX * DY ] + a[ i + DX * DY ] ) / 7;
+					// Average over the INTERIOR neighbours only. The border ring
+					// is an assertion about what lies outside the sector, not a
+					// sample of it, and averaging against it drags the whole
+					// field toward that assertion. On a text cluster -- one
+					// voxel deep, so both z neighbours are ring -- two passes
+					// pulled every glyph negative and the letters vanished.
+					let sum = a[ i ], n = 1;
+					if( x > 1 )      { sum += a[ i - 1 ]; n++; }
+					if( x < DX - 2 ) { sum += a[ i + 1 ]; n++; }
+					if( y > 1 )      { sum += a[ i - DX ]; n++; }
+					if( y < DY - 2 ) { sum += a[ i + DX ]; n++; }
+					if( z > 1 )      { sum += a[ i - planeStride ]; n++; }
+					if( z < DZ - 2 ) { sum += a[ i + planeStride ]; n++; }
+					b[ i ] = sum / n;
 				}
 		const t = a; a = b; b = t;
 	}
