@@ -156,7 +156,16 @@ export class Sector {
 		// Never exactly 0: the isosurface reads 0 as "no density" and falls
 		// back to the type, which would snap the surface back to a cell face --
 		// the precise thing this call exists to avoid.
-		if( next === 0 ) next = -1e-3;
+		//
+		// Which side of zero follows the DIRECTION of the edit, and that is not
+		// cosmetic. gameMouse clamps a step so it cannot carry a cell past its
+		// own zero in one application; landing exactly on zero is therefore the
+		// normal end of filling a cell, not an edge case. Resolving it to -1e-3
+		// regardless meant a cell being filled arrived at zero, was pushed back
+		// to void, and then moved 0.001 per application forever: placing simply
+		// stopped once a cell came up to full. Digging never showed it, because
+		// for digging -1e-3 IS the right answer.
+		if( next === 0 ) next = delta > 0 ? 1e-3 : -1e-3;
 
 		if( next > 0 ) this.setCube( x, y, z, ( have && have !== voidType ) ? have : type, next );
 		else           this.setCube( x, y, z, voidType, next );
