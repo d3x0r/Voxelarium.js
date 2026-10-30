@@ -264,13 +264,14 @@ import ( "./Voxelarium.js" ).then ( (V)=>{
 				// Measured on the X in the title: at 0 the arms are four
 				// separate diamonds; at 0.25 and 0.35 they are still beads
 				// touching at their corners; at 0.5 both diagonals are solid
-				// strokes. The counters pay for it -- the hole in the o is nearly
-				// gone by 0.5 -- so this is a blunt instrument, and the default
-				// is the end of it that keeps letters CONNECTED, because a broken
-				// letter reads worse than a bold one. ?fat=0.25 gets the counters
-				// back and the beads with them.
+				// strokes -- but by then the counters have closed, and an O with
+				// its middle merged shut is worse than a beaded X.
+				//
+				// There is no value that fixes both, because the dilation that
+				// joins a one-pixel stroke is the same dilation that fills a
+				// one-pixel hole. 0.25 is the better of the two bad ends.
 				const fatArg = new URLSearchParams( location.search ).get( "fat" );
-				const FAT = fatArg === null ? 0.5 : Number( fatArg );
+				const FAT = fatArg === null ? 0.25 : Number( fatArg );
 				console.log( "[front] mesher:", [ "cube", "marching tetrahedra",
 					"dual marching tetrahedra" ][ SMOOTH ],
 					SMOOTH ? ( "blur " + BLUR ) : "" );
