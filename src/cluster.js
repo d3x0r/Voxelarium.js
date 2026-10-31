@@ -64,6 +64,8 @@ Voxelarium.Cluster = function( x, y, z, props ) {
 	THREE_solid : new THREE.Object3D(),
         rayCast(o,n){return rayCast(cluster,o,n); },
         zoneCast(o,n){return zoneCast(cluster,o,n); },
+        bounds(){return bounds(cluster); },
+        raySpan(o,n){return raySpan(cluster,o,n); },
         events_ : {}
 	, on(event,arg) {
 		if( "function" === typeof arg ) {
@@ -308,6 +310,70 @@ function InitStatics( x,y,z)
        return tables;
 }
 
+
+// The cluster's extent in VOXEL coordinates, over the sectors it actually has.
+// Null for a cluster with none.
+//
+// Sectors are created on demand, so for a world this grows as you travel and is
+// simply "everything loaded"; for the finite things -- a text cluster is
+// Cluster(text.length*8,8,1), one sector, exactly the size of the word -- it is
+// the whole object and will not change.
+function bounds( cluster )
+{
+	let lo = null, hi = null;
+	for( const sector of cluster.SectorList ) {
+		const p = sector.pos;
+		if( !p ) continue;
+		const x0 = p.x * cluster.sectorSizeX, x1 = x0 + cluster.sectorSizeX;
+		const y0 = p.y * cluster.sectorSizeY, y1 = y0 + cluster.sectorSizeY;
+		const z0 = p.z * cluster.sectorSizeZ, z1 = z0 + cluster.sectorSizeZ;
+		if( !lo ) {
+			lo = { x:x0, y:y0, z:z0 };
+			hi = { x:x1, y:y1, z:z1 };
+			continue;
+		}
+		if( x0 < lo.x ) lo.x = x0;  if( x1 > hi.x ) hi.x = x1;
+		if( y0 < lo.y ) lo.y = y0;  if( y1 > hi.y ) hi.y = y1;
+		if( z0 < lo.z ) lo.z = z0;  if( z1 > hi.z ) hi.z = z1;
+	}
+	return lo ? { lo, hi } : null;
+}
+
+// Where a ray enters and leaves the cluster's bounding volume, as distances
+// along `forward` (which is expected normalized, so they are distances in world
+// units). `o` is the origin in the cluster's own space -- the caller has already
+// subtracted the cluster's position, exactly as it does for rayCast. Null if the
+// ray misses, or if the whole box is behind the origin.
+//
+// A slab test, and deliberately not a voxel walk: it answers "is the pointer on
+// this object at all, and how far away is it", which is what picking between
+// clusters needs and what rayCast cannot cheaply say. See the long note in
+// three.js/gameMouse.js for why starting the walk here rather than at the
+// camera matters.
+function raySpan( cluster, o, forward )
+{
+	const b = bounds( cluster );
+	if( !b ) return null;
+	const u = cluster.voxelUnitSize;
+	let tEnter = -Infinity, tExit = Infinity;
+	for( const ax of [ "x", "y", "z" ] ) {
+		const lo = b.lo[ ax ] * u, hi = b.hi[ ax ] * u;
+		const d = forward[ ax ];
+		if( Math.abs( d ) < 1e-12 ) {
+			// Parallel to this pair of planes: either inside them forever or
+			// outside them forever.
+			if( o[ ax ] < lo || o[ ax ] > hi ) return null;
+			continue;
+		}
+		let near = ( lo - o[ ax ] ) / d, far = ( hi - o[ ax ] ) / d;
+		if( near > far ) { const swap = near; near = far; far = swap; }
+		if( near > tEnter ) tEnter = near;
+		if( far < tExit ) tExit = far;
+		if( tEnter > tExit ) return null;
+	}
+	if( tExit < 0 ) return null;
+	return { tEnter, tExit };
+}
 
 function  rayCast(cluster, o, forward )
 {

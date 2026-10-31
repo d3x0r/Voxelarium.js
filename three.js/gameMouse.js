@@ -337,34 +337,98 @@ function controls( object, domElement ) {
 				switch( scope.mode )
 				{
 				case 0: // game mouse
-						let cluster;
-						let result;
-					 for( cluster of scope.clusters ) {
+					{
+					// Bounding volume first, near to far, and only then the voxel
+					// walk. Two separate failures came out of casting straight at
+					// every cluster from the camera, and this fixes both.
+					//
+					// REACH. rayCast keeps three independent walkers, one per
+					// axis, each stepping to the next voxel PLANE of its own axis,
+					// and the loop stops after 150 iterations. A walker's stride
+					// ALONG THE RAY is therefore voxelUnitSize/|n.axis|, and how
+					// far it gets is 150 times that -- a number that depends on the
+					// ray's DIRECTION, which is to say on where the pixel sits on
+					// the screen and what shape the window is.
+					//
+					// Measured on the front page at 1024x768, on the first world
+					// row (voxelUnitSize 1/320, drawn 0.8 away): the z walker --
+					// the one that would strike the front face of a glyph, which is
+					// the face being pointed at -- reaches 0.70 to 0.79 across the
+					// row. It never arrives, at any point on the row, at this
+					// aspect. Change the aspect and it does. That is the whole of
+					// "at certain aspect ratios and distances it cannot be
+					// selected", and it is not a resolution limit.
+					//
+					// The x and y walkers do reach (1.25 to 1.41), so the row is
+					// not quite dead -- but they only ever sample at their own
+					// plane crossings, so they report a letter when a crossing
+					// happens to land in a lit pixel and nothing when it lands in
+					// the blank between strokes. A lottery standing in for a pick.
+					//
+					// Starting the walk at the bounding box instead of at the
+					// camera spends the 150 steps where the object actually is,
+					// which is the only place they were ever any use.
+					//
+					// GRANULARITY. Even on target it lands on a solid voxel, so
+					// only the lit pixels of a letter could be pointed at. For
+					// interface that is the wrong question: a menu item is a thing
+					// you point AT, not terrain you point into, so for a uiCluster
+					// the bounding volume IS the target -- which is also why it
+					// needs no background block to fill the gaps. Terrain keeps
+					// the voxel-accurate walk; it has to, since digging names a
+					// cell.
+					let cluster = null;
+					let result = null;
+					let uiTarget = null;
 
-						if( mouseScrollY ) {
-							 cursorDistance += ( mouseScrollY / 120 ) * cluster.voxelUnitSize;
-							 mouseScrollY = 0;
+					const span = [];
+					for( const c of scope.clusters ) {
+						const o = new THREE.Vector3(
+							scope.mouseRay.o.x - c.THREE_solid.matrix.elements[12],
+							scope.mouseRay.o.y - c.THREE_solid.matrix.elements[13],
+							scope.mouseRay.o.z - c.THREE_solid.matrix.elements[14] );
+						const hit = c.raySpan( o, scope.mouseRay.n );
+						if( hit ) span.push( { cluster:c, o, t:hit.tEnter } );
+					}
+					// Nearest first, so a menu item in front of terrain wins and
+					// terrain in front of a menu item does.
+					span.sort( ( a, b )=> a.t - b.t );
+
+					// Drained here rather than inside the pick, and
+					// unconditionally. It used to be consumed on the first
+					// iteration of the cluster loop, which meant a frame where
+					// the ray was over nothing left it to pile up.
+					if( mouseScrollY ) {
+						cursorDistance += ( mouseScrollY / 120 )
+							* ( span.length ? span[0].cluster.voxelUnitSize : 1 );
+						mouseScrollY = 0;
+					}
+
+					for( const candidate of span ) {
+						const c = candidate.cluster;
+						if( c.uiCluster ) { cluster = c; uiTarget = candidate; break; }
+
+						// Half a voxel before the face, so the first plane
+						// crossing is unambiguously inside the box rather than
+						// exactly on its boundary. Clamped at 0: the camera is
+						// usually INSIDE the world cluster, where this is the
+						// origin it always was.
+						const o = candidate.o.clone().addScaledVector(
+							scope.mouseRay.n,
+							Math.max( candidate.t - c.voxelUnitSize * 0.5, 0 ) );
+						result = c.rayCast( o, scope.mouseRay.n )
+						 // if( result )
+							//  console.log( "Result at ", scope.mouseRay.o, scope.mouseRay.n, result )
+
+						 if( result && result.PredPointedVoxel ) {
+								cluster = c;
+								Voxelarium.selector.currentAddVoxel = cluster.getVoxelRef( false, result.PredPointedVoxel.x, result.PredPointedVoxel.y, result.PredPointedVoxel.z )
+								Voxelarium.selector.currentVoxel = result.ref;
+								 break;
 						 }
-					 	const o = new THREE.Vector3();
-					 	
-					 		o.x = scope.mouseRay.o.x - cluster.THREE_solid.matrix.elements[12];
-					 		o.y = scope.mouseRay.o.y - cluster.THREE_solid.matrix.elements[13];
-							o.z = scope.mouseRay.o.z - cluster.THREE_solid.matrix.elements[14];
-						 
-							//result = cluster.zoneCast( o, scope.mouseRay.n )
-
-							result = cluster.rayCast( o, scope.mouseRay.n )
-							 // if( result )
-								//  console.log( "Result at ", scope.mouseRay.o, scope.mouseRay.n, result )
-
-							 if( result && result.PredPointedVoxel ) {
-
-									Voxelarium.selector.currentAddVoxel = cluster.getVoxelRef( false, result.PredPointedVoxel.x, result.PredPointedVoxel.y, result.PredPointedVoxel.z )
-									Voxelarium.selector.currentVoxel = result.ref;
-									 break;
-							 }
+						 result = null;
 					 }
-					 if( result ) {
+					 if( cluster ) {
 							 if( cluster != scope.priorMouseOver ) {
 								if( scope.priorMouseOver )
 									scope.priorMouseOver.on( "blur", scope.priorMouseOver );
@@ -385,8 +449,14 @@ function controls( object, domElement ) {
 					 // Whether the ray is on something RIGHT NOW. The selector
 					 // keeps its last hit when the ray misses, so it cannot be
 					 // used to answer this.
-					 scope.hasTarget = !!result;
+					 //
+					 // A uiCluster counts with no voxel hit at all -- the box is
+					 // the target -- which is exactly what lets the click path
+					 // below fire anywhere on a row rather than only on its lit
+					 // pixels.
+					 scope.hasTarget = !!( result || uiTarget );
 					 break;
+					}
 			}
 		}
 
