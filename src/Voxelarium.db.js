@@ -433,31 +433,28 @@ const STREAM_RANGE_V = streamArg( "rangev", "VOX_RANGE_V", 2 );
 
 // Level of detail: how many sectors out from the player get the DUAL mesher.
 //
-//   ?dual=1   the 3x3x3 around the player
+//   ?dual=1   the 3x3x3 around the player (the default)
 //   ?dual=2   5x5x5
-//   0 (default) off -- everything is marching tetrahedra
+//   ?dual=0   off -- everything is marching tetrahedra
 //
-// OFF BY DEFAULT, and that is not timidity: the two meshers do not produce the
-// same surface, so every boundary between a dual sector and an MT2 one is a
-// visible ledge. MT2 puts a vertex on each crossed EDGE, so its surface passes
-// through the cell faces; the dual puts one per CELL and joins them, so its
-// surface runs between voxel centres and comes out inset. Measured on a live
-// sector, sampling 1441 MT2 vertices against the nearest dual vertex: mean
-// 0.511 voxels apart, the histogram piled at 0.5, max 0.96. Half a voxel, by
-// construction, not noise -- and it is an inset along the normal rather than a
-// translation, so it cannot be cancelled by shifting the geometry.
+// The point of a band is cost: the same sector meshed both ways came out 53292
+// vertices for MT2 against 139248 for the dual, 2.6x. Worth paying where you
+// are standing, not out at the horizon.
 //
-// It also costs: the same sector meshed both ways came out 53292 vertices for
-// MT2 against 139248 for the dual, 2.6x, which is the reason to want it only
-// near the player in the first place.
-//
-// So this is a switch to look through, not a default to ship. Making it one
-// needs the two surfaces reconciled -- which is a mesher question, not a
-// streaming one.
+// The two surfaces do agree. Measured by evaluating the density field at each
+// mesh's vertices -- a vertex on the surface reads 0 -- over a real sector:
+// 0.0017 for MT2 and 0.0041 for the dual. (An earlier version of this comment
+// claimed they were half a voxel apart and used that to keep this switched
+// off. That was two separate mistakes: the dual really was displaced half a
+// voxel, which is fixed in sectorIsosurface.js, and the measurement behind the
+// claim compared the two meshes' VERTICES to each other, which cannot answer
+// the question -- they sample the same surface at different places by
+// construction, so the nearest-vertex distance reads about half a voxel
+// whether or not either mesh is right.)
 const DUAL_RANGE = ( () => {
 	const q = globalThis.location?.search
 		? new URLSearchParams( globalThis.location.search ).get( "dual" ) : null;
-	const n = Number( q ?? globalThis.process?.env?.VOX_DUAL_RANGE ?? 0 );
+	const n = Number( q ?? globalThis.process?.env?.VOX_DUAL_RANGE ?? 1 );
 	return Number.isFinite( n ) && n > 0 ? Math.min( 8, Math.floor( n ) ) : 0;
 } )();
 if( DUAL_RANGE ) console.log( "[lod] dual marching tetrahedra within",
