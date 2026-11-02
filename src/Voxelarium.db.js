@@ -452,28 +452,42 @@ const STREAM_RANGE_V = streamArg( "rangev", "VOX_RANGE_V", 2 );
 
 // Level of detail: how many sectors out from the player get the DUAL mesher.
 //
-//   ?dual=1   the 3x3x3 around the player (the default)
+//   ?dual=0   off, everything is marching tetrahedra (the default)
+//   ?dual=1   the 3x3x3 around the player
 //   ?dual=2   5x5x5
-//   ?dual=0   off -- everything is marching tetrahedra
 //
-// The point of a band is cost: the same sector meshed both ways came out 53292
-// vertices for MT2 against 139248 for the dual, 2.6x. Worth paying where you
-// are standing, not out at the horizon.
+// OFF, because A BAND CANNOT BE WATERTIGHT: the two meshers cannot share a
+// sector boundary. Each tiles perfectly with itself -- two adjacent sectors
+// give 0 boundary edges for MT2|MT2 and for dual|dual -- but MT2|dual gives
+// 376 open edges either way round, and that is not a bookkeeping problem that
+// ring ownership can fix. Looking at where the two open rims actually sit, on
+// a join at world x=16: MT2's rim is a flat plane at x=16.5, while the dual's
+// is a ragged curve from 15.503 to 16.181, with not one edge in common. They
+// are in different places AND different shapes, because the two meshers put
+// their vertices in different places along the same surface. There is nothing
+// to zip together.
 //
-// The two surfaces do agree. Measured by evaluating the density field at each
-// mesh's vertices -- a vertex on the surface reads 0 -- over a real sector:
-// 0.0017 for MT2 and 0.0041 for the dual. (An earlier version of this comment
-// claimed they were half a voxel apart and used that to keep this switched
-// off. That was two separate mistakes: the dual really was displaced half a
-// voxel, which is fixed in sectorIsosurface.js, and the measurement behind the
-// claim compared the two meshes' VERTICES to each other, which cannot answer
-// the question -- they sample the same surface at different places by
-// construction, so the nearest-vertex distance reads about half a voxel
-// whether or not either mesh is right.)
+// So the band always has a visible seam at its outer edge, wherever that edge
+// falls -- which is 1.5 sectors from the player at ?dual=1.
+//
+// ?dual=8 is the usable way to look at the dual on a world: with the stream
+// range at 3 it covers every loaded sector, so there is no mixed boundary and
+// the whole thing is watertight.
+//
+// What a band would have been for is cost: the same sector meshed both ways
+// came out 53292 vertices for MT2 against 139248 for the dual, 2.6x. Worth
+// paying where you are standing, not out at the horizon -- if the seam could
+// be closed.
+//
+// The two surfaces do agree on WHERE the surface is, which is why the seam is
+// surprising. Measured by evaluating the density field at each mesh's vertices
+// -- a vertex on the surface reads 0 -- over a real sector: 0.0017 for MT2 and
+// 0.0041 for the dual. They agree on the surface and disagree on how to sample
+// it, and it is the sampling that has to match at a join.
 const DUAL_RANGE = ( () => {
 	const q = globalThis.location?.search
 		? new URLSearchParams( globalThis.location.search ).get( "dual" ) : null;
-	const n = Number( q ?? globalThis.process?.env?.VOX_DUAL_RANGE ?? 1 );
+	const n = Number( q ?? globalThis.process?.env?.VOX_DUAL_RANGE ?? 0 );
 	return Number.isFinite( n ) && n > 0 ? Math.min( 8, Math.floor( n ) ) : 0;
 } )();
 if( DUAL_RANGE ) console.log( "[lod] dual marching tetrahedra within",
