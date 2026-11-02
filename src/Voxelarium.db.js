@@ -399,11 +399,32 @@ let everSent = false;
 // already have those contents in hand.
 let creatingFromPush = false;
 
-// Streaming: how far the client asks the server to fill around it. Re-asked
-// only when the player crosses into a new sector, so this is a message per
-// boundary rather than one per tick.
-const STREAM_RANGE_H = Number( globalThis.process?.env?.VOX_RANGE_H ) || 3;
-const STREAM_RANGE_V = Number( globalThis.process?.env?.VOX_RANGE_V ) || 2;
+// Streaming: how far the client asks the server to fill around it.
+//
+// This is where the horizon is, and the horizon is visible: the isosurface
+// reads its border ring from the neighbouring sectors and falls back to vacuum
+// when one is absent, so the outermost sectors CAP THEMSELVES and the edge of
+// the streamed region is drawn as a flat wall. Those walls are not a meshing
+// error -- measured on a live world, every pair of adjacent LOADED sectors
+// produces bit-identical geometry on their shared plane -- they are simply
+// where the data stops.
+//
+// At the default 3/2 the horizon is three sectors out, which with a 32-voxel
+// sector at unit 0.1 is 9.6 world units, well inside a 90-degree view. The
+// server caps the request at 8 (MAX_RANGE in server/pawn.mjs); a range of 5/4
+// is about 3x the sectors of 3/2.
+//
+// Read from the QUERY STRING as well as the environment. The env form has
+// never done anything in a browser -- there is no process.env there -- so in
+// the only place this code actually runs these were unreachable constants.
+const streamArg = ( name, env, dflt )=> {
+	const q = globalThis.location?.search
+		? new URLSearchParams( globalThis.location.search ).get( name ) : null;
+	const n = Number( q ?? globalThis.process?.env?.[ env ] );
+	return Number.isFinite( n ) && n > 0 ? Math.min( 8, Math.floor( n ) ) : dflt;
+};
+const STREAM_RANGE_H = streamArg( "rangeh", "VOX_RANGE_H", 3 );
+const STREAM_RANGE_V = streamArg( "rangev", "VOX_RANGE_V", 2 );
 const lastNeed = { x:null, y:null, z:null };
 
 // Ask again on a slow repeat, not only when the player crosses into a new
