@@ -44,6 +44,44 @@ export const defaults = {
 	palette     : { void: 0, rock: 1, ore: 26 },
 };
 
+// DIAGNOSTIC: force the rock type that NEWLY GENERATED sectors use.
+//
+//   WORLDGEN_ROCK=next   one past the configured rock -- 1 (BlackRockType)
+//                        becomes 2 (BlackRock Orange), which is obvious
+//   WORLDGEN_ROCK=<id>   a specific global voxel type id
+//
+// This answers "did that sector come back from storage, or was it generated
+// again?", which nothing else in the system can tell you by looking. A stored
+// sector keeps the types it was SAVED with, so once the generator is pointed at
+// a different rock the two are different colours: orange is a sector the
+// generator just made, black is one that came out of storage with somebody's
+// edits in it. A world that quietly re-generates over saved sectors, or a
+// restored sector that is silently being replaced, shows up immediately.
+//
+// Deliberately an environment override rather than a world config value: the
+// point is to look at an EXISTING world without creating a new one, and
+// config lives in the descriptor, which is fixed at creation.
+//
+// It is safe with respect to the descriptor's `types` manifest -- the override
+// is applied by types() as well -- and the client loads the whole inventory
+// anyway, so a type outside the manifest still renders.
+const ROCK_ENV = globalThis.process?.env?.WORLDGEN_ROCK;
+
+function paletteFor( cfg ) {
+	const palette = { ...defaults.palette, ...( cfg.palette || {} ) };
+	if( ROCK_ENV === "next" ) palette.rock = palette.rock + 1;
+	else if( ROCK_ENV ) {
+		const id = Number( ROCK_ENV );
+		if( Number.isFinite( id ) ) palette.rock = id;
+	}
+	return palette;
+}
+
+if( ROCK_ENV )
+	console.log( "worldgen: WORLDGEN_ROCK=" + ROCK_ENV,
+		"-> generated rock is type", paletteFor( {} ).rock,
+		"(stored sectors keep whatever they were saved with)" );
+
 // Every global voxel type this generator can ever emit, for a given config.
 //
 // This goes into the world descriptor so a client can load just these instead
@@ -54,8 +92,8 @@ export const defaults = {
 // client never fetched.
 export function types( config ) {
 	const cfg = { ...defaults, ...( config || {} ) };
-	const palette = { ...defaults.palette, ...( cfg.palette || {} ) };
-	return [ ...new Set( Object.values( palette ) ) ].sort( ( a, b ) => a - b );
+	return [ ...new Set( Object.values( paletteFor( cfg ) ) ) ]
+		.sort( ( a, b ) => a - b );
 }
 
 // Salts, so one cell coordinate yields independent values.
@@ -82,7 +120,7 @@ function bodyInCell( cx, cy, cz, seed, cfg, cellVoxels ) {
 // the client's sector storage (see setCube's loop nesting in src/sector.js).
 export function generate( world, sx, sy, sz, size ) {
 	const cfg = { ...defaults, ...( world.config || {} ) };
-	const palette = { ...defaults.palette, ...( cfg.palette || {} ) };
+	const palette = paletteFor( cfg );
 	const seed = world.seed >>> 0;
 
 	const out = new Uint16Array( size * size * size );   // zero-filled = void
