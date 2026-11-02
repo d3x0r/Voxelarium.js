@@ -92,13 +92,37 @@ export function generate( world, sx, sy, sz, size ) {
 	// treats as barely-solid and which gives the surface nowhere to sit.
 	const dens = new Float32Array( size * size * size ).fill( -1 );
 
+	// NB the lattice is measured in SECTORS, so the cell size -- and therefore
+	// every body's cell, centre and radius -- depends on the `size` this call
+	// was made with. Two calls for the same world with different sector sizes
+	// describe two different universes, not two views of one. It holds today
+	// because every caller passes 32, but `size` travels on the wire from the
+	// client (pawn.handleLoadSector passes msg.size, which is per-cluster), so
+	// a cluster with a different sector size in the same world would quietly
+	// generate different terrain. Left as it is rather than redefined in
+	// voxels: changing it would move every body in every existing world.
 	const cellVoxels = cfg.cellSectors * size;
 
 	// Sector bounds in world voxels.
 	const ox = sx * size, oy = sy * size, oz = sz * size;
 
 	// Only cells whose body could reach this sector matter.
-	const reach = cfg.maxRadius;
+	//
+	// The reach is the LUMPIEST radius, not the plain one. A body's surface is
+	// pushed out to r * (1 + roughness) by the noise -- the same figure the
+	// rejection test below and the fill loop both use -- so searching only
+	// maxRadius out understates it by a third: 26 against 35.06 at the defaults.
+	//
+	// It does not bite at those defaults, and that is luck rather than design.
+	// Measured against a brute-force scan over every cell within three cells of
+	// each voxel, across eight sectors and 262144 voxels, the old bound missed
+	// nothing -- the jitter margin keeps a body's centre maxRadius/2 inside its
+	// cell, which happens to leave about four voxels of slack. Narrow the cells
+	// or raise maxRadius and that slack goes negative, and a body would then be
+	// found when generating the sector it sits in and NOT found when generating
+	// a sector it reaches into: the same world voxel generated two ways, which
+	// is a seam that no amount of re-meshing can fix.
+	const reach = cfg.maxRadius * ( 1 + cfg.roughness );
 	const c0x = Math.floor( ( ox - reach ) / cellVoxels );
 	const c1x = Math.floor( ( ox + size + reach ) / cellVoxels );
 	const c0y = Math.floor( ( oy - reach ) / cellVoxels );
