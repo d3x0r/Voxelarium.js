@@ -189,16 +189,20 @@ function controls( object, domElement ) {
 		return null;
 	}
 
-	function touched( sector ) {
+	// `ref` is the voxel that changed. Passing it keeps the rebuild to the
+	// sectors that voxel can actually reach -- nothing at all for an edit in
+	// the middle of a sector -- instead of the whole 26-neighbourhood. See
+	// neighbourhood() in src/Voxelarium.db.js.
+	function touched( sector, ref ) {
 		scope.dirtySectors.add( sector );
-		Voxelarium.remeshSector( sector );
+		Voxelarium.remeshSector( sector, ref );
 	}
 
 	// A whole cube, on the press. Rigid types only.
 	function wholeBlock( t ) {
 		if( t.sign > 0 ) t.ref.sector.setCube( t.ref.x, t.ref.y, t.ref.z, t.type );
 		else             t.ref.sector.setCube( t.ref.x, t.ref.y, t.ref.z, Voxelarium.Voxels.Void );
-		touched( t.ref.sector );
+		touched( t.ref.sector, t.ref );
 	}
 
 	// The density addMass would start from. A stored 0 means "never written,
@@ -229,7 +233,7 @@ function controls( object, domElement ) {
 		const before = s.data.mass[ off ];
 		const after = s.addMass( ref.x, ref.y, ref.z, delta, type );
 		if( after === before ) return false;
-		touched( s );
+		touched( s, ref );
 		return true;
 	}
 

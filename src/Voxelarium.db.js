@@ -256,16 +256,33 @@ meshLayersReady.then( ( loaded ) => {
 // hold the whole neighbourhood -- but which createSector only ever fills six
 // entries of, from NormalBasePosition. So the diagonals were not merely skipped
 // here; there was nothing to walk.
-function* neighbourhood( sector ) {
+// `at` narrows it to the neighbours ONE VOXEL can reach. Both of the reasons
+// above are one voxel deep -- the cube mesher's culling looks at the single
+// adjacent voxel, and the isosurface's border ring is one sample thick -- so a
+// voxel changing in the middle of a sector reaches no neighbour at all, one on
+// a face reaches 1, on an edge 3, in a corner 7. Without it every edit rebuilt
+// 26 sectors that had not changed, and since attachSmoothMesh disposes the old
+// mesh and builds a new one, those rebuilds are VISIBLE: a second surface
+// update a moment after the stroke, the whole neighbourhood popping for
+// nothing. Omit `at` and the full 26 come back, which is right for a sector
+// that has just arrived -- all of its contents are new.
+function* neighbourhood( sector, at ) {
 	const cluster = sector.cluster;
 	const { x, y, z } = sector.pos;
-	for( let dz = -1; dz <= 1; dz++ )
-		for( let dy = -1; dy <= 1; dy++ )
+	const reaches = at ? ( d, v, N ) =>
+		d === 0 || ( d < 0 ? v === 0 : v === N - 1 ) : () => true;
+	for( let dz = -1; dz <= 1; dz++ ) {
+		if( !reaches( dz, at?.z, cluster.sectorSizeZ ) ) continue;
+		for( let dy = -1; dy <= 1; dy++ ) {
+			if( !reaches( dy, at?.y, cluster.sectorSizeY ) ) continue;
 			for( let dx = -1; dx <= 1; dx++ ) {
 				if( !dx && !dy && !dz ) continue;
+				if( !reaches( dx, at?.x, cluster.sectorSizeX ) ) continue;
 				const near = cluster.getSector( x + dx, y + dy, z + dz, true );
 				if( near ) yield near;
 			}
+		}
+	}
 }
 
 // Rebuild ONE sector's meshes. Nothing else -- see remeshSector for the
@@ -318,9 +335,11 @@ function rebuildOne( sector ) {
 // burst that queue and its time budget exist to absorb, and during streaming
 // the neighbours are usually about to arrive and be queued anyway -- the Set
 // collapses the repeats.
-function remeshSector( sector ) {
+// `at` is the voxel that changed, when the caller knows it (an edit does; a
+// sector arriving from the network does not). See neighbourhood.
+function remeshSector( sector, at ) {
 	rebuildOne( sector );
-	for( const near of neighbourhood( sector ) ) {
+	for( const near of neighbourhood( sector, at ) ) {
 		// Never meshed means nothing is attached and nothing is stale; it will
 		// be meshed when its own data lands.
 		if( !near.solid_geometry ) continue;
