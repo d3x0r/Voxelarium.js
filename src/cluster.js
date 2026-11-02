@@ -262,32 +262,51 @@ function InitStatics( x,y,z)
 				}
 				//tables.tableX.forEach( (elem)=>{elem=0})
 				//console.log( "tableX init is ", tables.tableX)
+				// These are the pad: index 0 is "one before the sector" and index
+				// N+1 is "one past it", and the pair of tables says which of the
+				// 27 sectors to read and at what offset -- so a reader never has
+				// to test for a boundary. Blackvoxel's STable*/OfTable* (ZWorld.cpp
+				// around line 25) are the originals; they are literal arrays there
+				// because the sector size is a compile-time constant.
+				//
+				// FOUR AXES GOT CROSSED IN THE PORT, and every one of them is a
+				// no-op while x == y == z. That is why 32x32x32 is load-bearing for
+				// the cube mesher: these tables are the only thing standing between
+				// it and the neighbouring sectors, and they are only correct for a
+				// cube. The text clusters are 80 x 8 x 1.
+				//
+				//   tableZ's far edge was written at [y+1] and tableY's at [z+1]
+				//   ofTableY and ofTableZ wrote their far-edge entry at [x+1]
+				//   ofTableZ's stride was y*z
+				//
+				// The stride is the one to check against the original: OfTableZ
+				// there is n * ZVOXELBLOCSIZE_Y * ZVOXELBLOCSIZE_X, i.e. Y*X, which
+				// is what the y-fastest layout (y + x*NY + z*NY*NX) requires. z has
+				// nothing to do with its own stride.
+				// `n` used to be declared only by `for( var n = ... )` further
+				// down, and the assignments above it leaned on that hoisting.
+				let n;
+				const wrap = ( i, N ) => ( i === 0 ) ? ( N - 1 ) : ( i === ( N + 1 ) ) ? 0 : ( i - 1 );
+
 				tables.tableX[0] = 1;
 				tables.tableX[x + 1] = 2;
 				tables.tableZ[0] = 3;
-				tables.tableZ[y + 1] = 6;
+				tables.tableZ[z + 1] = 6;
 				tables.tableY[0] = 9;
-				tables.tableY[z + 1] = 18;
-                n = 0;
-                tables.ofTableX[n] = ( ( ( n == 0 ) ? ( x - 1 ) : ( n == ( x + 1 ) ) ? 0 : ( n - 1 ) ) * y );
-                tables.ofTableY[n] = ( ( ( n == 0 ) ? ( y - 1 ) : ( n == ( y + 1 ) ) ? 0 : ( n - 1 ) ) );
-                tables.ofTableZ[n] = ( ( ( n == 0 ) ? ( z - 1 ) : ( n == ( z + 1 ) ) ? 0 : ( n - 1 ) ) * y * z );
-                n = x+1;
-                tables.ofTableX[n] = ( ( ( n == 0 ) ? ( x - 1 ) : ( n == ( x + 1 ) ) ? 0 : ( n - 1 ) ) * y );
-                tables.ofTableY[n] = ( ( ( n == 0 ) ? ( y - 1 ) : ( n == ( y + 1 ) ) ? 0 : ( n - 1 ) ) );
-                tables.ofTableZ[n] = ( ( ( n == 0 ) ? ( z - 1 ) : ( n == ( z + 1 ) ) ? 0 : ( n - 1 ) ) * y * z );
-        for(  n = 1; n < x + 1; n++ ) {
-					tables.ofTableX[n] = ( ( ( n == 0 ) ? ( x - 1 ) : ( n == ( x + 1 ) ) ? 0 : ( n - 1 ) ) * y );
-                    tables.tableX[n] = 0;
-        }
-				for( var n = 1; n < y + 1; n++ ){
-					tables.ofTableY[n] = ( ( ( n == 0 ) ? ( y - 1 ) : ( n == ( y + 1 ) ) ? 0 : ( n - 1 ) ) );
-                    tables.tableY[n] = 0;
-        }
-				for(  n = 1; n < z + 1; n++ ) {
-					tables.ofTableZ[n] = ( ( ( n == 0 ) ? ( z - 1 ) : ( n == ( z + 1 ) ) ? 0 : ( n - 1 ) ) * y * z );
-          tables.tableZ[n] = 0;
-        }
+				tables.tableY[y + 1] = 18;
+
+				for( n = 0; n < x + 2; n++ ) {
+					tables.ofTableX[n] = wrap( n, x ) * y;
+					if( n > 0 && n < x + 1 ) tables.tableX[n] = 0;
+				}
+				for( n = 0; n < y + 2; n++ ) {
+					tables.ofTableY[n] = wrap( n, y );
+					if( n > 0 && n < y + 1 ) tables.tableY[n] = 0;
+				}
+				for( n = 0; n < z + 2; n++ ) {
+					tables.ofTableZ[n] = wrap( n, z ) * y * x;
+					if( n > 0 && n < z + 1 ) tables.tableZ[n] = 0;
+				}
 				SectorTables.push( tables );
 			}
             Object.defineProperties( tables
