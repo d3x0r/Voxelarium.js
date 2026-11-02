@@ -410,7 +410,26 @@ export const BORDER = {
 // The grid is N+2 on each axis: samples at voxel centres give only (N-1)^3
 // cells across N samples, so without a border ring the surface would stop one
 // voxel short on every face. Sample i corresponds to voxel (i-1).
-export function buildField( sector, border = BORDER.outside ) {
+// `dropMinusRing` is the plus-edge-ownership rule below, and it is right for
+// MT2 and WRONG for the dual. They need different grids, because their cells
+// cover different things:
+//
+//   MT2 emits geometry for every CELL of the grid, so with a ring on both sides
+//   its cells span voxel pairs (-1,0) ... (N-1,N) and the neighbour's first
+//   cell is that same (N-1,N). Overlap; drop the minus ring and they tile.
+//
+//   The dual emits a face around each grid EDGE, built from the ring of CELLS
+//   sharing it -- so an edge needs cells on both sides of it, and the faces it
+//   can complete are a cell short at each end. With the minus ring its edges
+//   cover voxel rows 0 ... N-1: exactly this sector, tiling with the neighbour
+//   with neither gap nor overlap. WITHOUT it they cover 1 ... N-1, and row 0 is
+//   covered by nobody -- an open strip one voxel wide along every join.
+//
+// Measured on a sphere across a sector boundary: as one sector the dual gives
+// 30532 triangles and no boundary edges; split in two it gave 29780 and 440
+// open edges, split in four 28708 and 1068. MT2 gives 11808 and zero however
+// it is split.
+export function buildField( sector, border = BORDER.outside, dropMinusRing = true ) {
 	const cluster = sector.cluster;
 	// Per axis, not one N. World sectors are cubic, but a cluster need not be:
 	// the front page's text clusters are 80 x 8 x 1, one voxel deep.
@@ -480,7 +499,9 @@ export function buildField( sector, border = BORDER.outside ) {
 	// and caps itself as before. The choice is per axis and re-made on every
 	// mesh, so when the minus neighbour does arrive this sector is rebuilt
 	// (see remeshSector) and gives the cell up then.
-	const lowRing = [ !usable( -1, 0, 0 ), !usable( 0, -1, 0 ), !usable( 0, 0, -1 ) ];
+	const lowRing = dropMinusRing
+		? [ !usable( -1, 0, 0 ), !usable( 0, -1, 0 ), !usable( 0, 0, -1 ) ]
+		: [ true, true, true ];
 	// Voxel index of grid sample 0 on each axis: -1 with a minus ring, 0 without.
 	const base = [ lowRing[0] ? -1 : 0, lowRing[1] ? -1 : 0, lowRing[2] ? -1 : 0 ];
 	const DX = NX + 1 + ( lowRing[0] ? 1 : 0 );
@@ -699,7 +720,10 @@ export function meshSectorDual( sector, opts = {} ) {
 	const cluster = sector.cluster;
 	const s = cluster.voxelUnitSize;
 
-	const field = buildField( sector, border );
+	// Ring on BOTH sides -- see the note on dropMinusRing. The dual's faces are
+	// already a cell short at each end, so the symmetric grid is what makes its
+	// coverage come out as exactly this sector's voxels.
+	const field = buildField( sector, border, false );
 	if( opts.blur > 0 ) blurField( field, opts.blur );
 
 	// 3D3 is a SIGNED DISTANCE mesher: negative is inside. Voxelarium's field
