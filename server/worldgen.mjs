@@ -118,12 +118,25 @@ export function createWorld( opts = {} ) {
 	return request( "createWorld", opts ).then( m => m.world );
 }
 
+// Resolves with the descriptor, or NULL when the service looked and does not
+// have it. A rejection means the question could not be asked at all -- see the
+// note on handleLoadWorld in server/pawn.mjs for why those two must not be
+// collapsed, and the getWorld handler in the service for the half of this that
+// lives over there.
 export function getWorld( id ) {
-	return request( "getWorld", { id } ).then( m => m.world );
+	return request( "getWorld", { id } ).then( m => m.world || null );
 }
 
 export function listWorlds() {
 	return request( "listWorlds", {} ).then( m => m.worlds );
+}
+
+// Resolves with the deleted descriptor. Rejects if the service does not know
+// that id -- which is the one answer a caller must not read as success, since
+// "already gone" and "I could not ask" look alike from here and only the
+// service can tell them apart.
+export function deleteWorld( id ) {
+	return request( "deleteWorld", { id } ).then( m => m.world );
 }
 
 // Resolves to the service's sector reply: { data, empty, uniform, size, ... }.

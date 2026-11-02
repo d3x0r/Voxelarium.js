@@ -1,0 +1,268 @@
+<html>
+<head>
+<title>Voxelarium admin</title>
+<script type="importmap">
+{
+  "imports": {
+    "jsox": "./node_modules/jsox/lib/jsox.mjs"
+  }
+}
+</script>
+<style>
+body { background:#000; color:#8af; margin:0; padding:1.5em;
+	font-family:sans-serif; font-size:14px; }
+h1 { font-size:1.3em; font-weight:normal; margin:0 0 0.2em 0; color:#cef; }
+a { color:#6cf; }
+table { border-collapse:collapse; margin-top:1em; width:100%; }
+th, td { text-align:left; padding:0.4em 0.8em 0.4em 0; border-bottom:1px solid #124;
+	vertical-align:top; }
+th { color:#69a; font-weight:normal; font-size:0.9em; }
+td.id, td.seed { font-family:monospace; color:#79b; }
+tr.here td { color:#cef; }
+button { background:#123; color:#8af; border:1px solid #2a4; border-radius:3px;
+	padding:0.25em 0.7em; font:inherit; cursor:pointer; }
+button:hover:enabled { background:#1a2d3d; }
+button:disabled { color:#456; border-color:#234; cursor:default; }
+button.danger { border-color:#833; color:#d88; }
+button.danger:hover:enabled { background:#2a1515; }
+input { background:#011; color:#cef; border:1px solid #235; border-radius:3px;
+	padding:0.25em 0.5em; font:inherit; }
+#bar { display:flex; gap:0.8em; align-items:center; flex-wrap:wrap; }
+#status { margin-top:0.8em; min-height:1.2em; }
+#worlds.busy { pointer-events:none; opacity:0.55; }
+.warn { color:#da6; }
+.err { color:#d66; }
+.ok { color:#6d9; }
+.note { color:#567; font-size:0.9em; max-width:52em; line-height:1.5; }
+.note code { color:#79b; }
+</style>
+</head>
+<body>
+
+<h1>Voxelarium &mdash; worlds</h1>
+<div class="note">
+Every world this server knows, from the world generator's descriptor store.
+<a href="index.html">Front page</a> &middot; <a href="index2.html">Editor</a>
+</div>
+
+<div id="bar">
+	<button id="refresh">Refresh</button>
+	<label>admin token <input id="token" type="password" size="18" autocomplete="off"></label>
+	<span id="adminState"></span>
+</div>
+
+<div id="status"></div>
+
+<table id="worlds" hidden>
+<thead><tr>
+	<th>name</th><th>generator</th><th>players</th>
+	<th>seed</th><th>created</th><th>id</th><th></th>
+</tr></thead>
+<tbody></tbody>
+</table>
+
+<p class="note" id="limits" hidden>
+Deleting a world removes its <em>descriptor</em>, which is its whole durable
+identity: the voxels are a pure function of the descriptor, so once it is gone
+the universe cannot be reproduced and nothing points at the id. It does
+<em>not</em> reclaim the sectors players had edited &mdash; those sit in the
+server's object storage under flat <code>sec/&lt;world&gt;/&hellip;</code> keys
+with no per-world index, so they cannot be enumerated. They become unreachable,
+not deleted.
+</p>
+
+<script type="module">
+import { JSOX } from "jsox";
+
+// Speaks the pawn protocol directly, over a plain WebSocket.
+//
+// Not through Voxelarium.db: that module is the game client -- it pulls in
+// three, the meshers, the texture atlas and the voxel type load -- and an admin
+// page needs none of it. The wire format is small and public (JSOX-encoded
+// {op:...} messages, see server/pawn.mjs handleMessage), so this talks to it as
+// what it is: a protocol, not a library.
+//
+// The connection still arrives as a PAWN, because that is the only thing the
+// server's connect path makes. So this reuses one: the id the server hands back
+// is kept and sent again next time, exactly as the game client does with
+// playerId, or every reload would mint another pawn into object storage. It is
+// its own localStorage slot -- borrowing the player's pawn would put the admin
+// page's identity and the game's in the same record.
+const IDENT_SLOT = "adminPawnId";
+
+const el = ( id )=> document.getElementById( id );
+const tokenField = el( "token" );
+const tbody = el( "worlds" ).querySelector( "tbody" );
+
+tokenField.value = sessionStorage.getItem( "adminToken" ) || "";
+tokenField.addEventListener( "input", ()=>
+	sessionStorage.setItem( "adminToken", tokenField.value ) );
+
+function say( text, cls ) {
+	const s = el( "status" );
+	s.textContent = text || "";
+	s.className = cls || "";
+}
+
+let ws = null;
+let adminEnabled = false;
+// One outstanding ask per kind, which is all a page driven by button presses
+// needs; the buttons are disabled while a request is in flight.
+let waiting = null;
+
+function connect() {
+	return new Promise( ( resolve, reject )=> {
+		const ident = localStorage.getItem( IDENT_SLOT ) || "admin";
+		const url = ( location.protocol === "https:" ? "wss://" : "ws://" )
+			+ location.host + "/key1/~" + encodeURIComponent( ident );
+		say( "connecting to " + url + " ..." );
+		// "VOXDB" is required, not decoration: server/server.mjs accept() rejects
+		// any connection whose Sec-WebSocket-Protocol is anything else, so
+		// without it the socket is refused before a message is ever sent.
+		const sock = new WebSocket( url, "VOXDB" );
+
+		sock.onopen = ()=> { ws = sock; resolve( sock ); };
+		sock.onerror = ()=> reject( new Error( "could not connect to " + url ) );
+		sock.onclose = ( evt )=> {
+			ws = null;
+			// Only worth reporting if we were not told to expect it.
+			if( waiting ) {
+				const w = waiting; waiting = null;
+				w.rej( new Error( "connection closed (" + evt.code + ")" ) );
+			}
+		};
+		sock.onmessage = ( evt )=> {
+			let msg;
+			try { msg = JSOX.parse( evt.data ); }
+			catch( err ) { console.log( "unparseable message:", evt.data ); return; }
+			handle( msg );
+		};
+	} );
+}
+
+function handle( msg ) {
+	if( msg.op === "init" ) {
+		// `code` is the client protocol extension the game evals; this page has
+		// no use for it. The id is the point: keep it so the next load reclaims
+		// this same pawn instead of creating one.
+		if( msg.id ) localStorage.setItem( IDENT_SLOT, msg.id );
+		return;
+	}
+	if( !waiting || waiting.op !== msg.op ) {
+		console.log( "unsolicited:", msg );
+		return;
+	}
+	const w = waiting; waiting = null;
+	if( msg.error ) w.rej( new Error( msg.error ) );
+	else w.res( msg );
+}
+
+async function ask( send, replyOp ) {
+	if( !ws ) await connect();
+	if( waiting ) throw new Error( "a request is already in flight" );
+	return new Promise( ( res, rej )=> {
+		waiting = { op: replyOp, res, rej };
+		ws.send( JSOX.stringify( send ) );
+	} );
+}
+
+function busy( on ) {
+	for( const b of document.querySelectorAll( "#bar button" ) ) b.disabled = on;
+	// Deliberately NOT every button on the page. The row buttons own their own
+	// disabled state -- draw() decides per world whether deletion is possible
+	// and puts the reason in the tooltip -- and sweeping them here re-enabled
+	// every Delete it had just disabled, because the finally that clears `busy`
+	// runs after draw(). The table is made inert instead.
+	el( "worlds" ).classList.toggle( "busy", !!on );
+}
+
+async function refresh() {
+	busy( true );
+	try {
+		const msg = await ask( { op:"worlds" }, "worlds" );
+		adminEnabled = !!msg.admin;
+		el( "adminState" ).textContent = adminEnabled
+			? "" : "deletion disabled on this server (VOX_ADMIN_TOKEN is not set)";
+		el( "adminState" ).className = adminEnabled ? "" : "warn";
+		draw( msg.worlds || [] );
+		say( ( msg.worlds || [] ).length + " world(s)", "ok" );
+	} catch( err ) {
+		say( err.message, "err" );
+	} finally {
+		busy( false );
+	}
+}
+
+function draw( worlds ) {
+	tbody.replaceChildren();
+	for( const w of worlds ) {
+		const tr = document.createElement( "tr" );
+		if( w.current ) tr.className = "here";
+		const cell = ( text, cls )=> {
+			const td = document.createElement( "td" );
+			td.textContent = text;
+			if( cls ) td.className = cls;
+			tr.appendChild( td );
+			return td;
+		};
+		cell( w.name || w.type );
+		cell( w.type + ( w.generatorVersion != null ? " v" + w.generatorVersion : "" ) );
+		cell( String( w.players ?? 0 ) );
+		cell( w.seed == null ? "" : String( w.seed ), "seed" );
+		// `created` arrives as a real Date -- JSOX carries it natively, which is
+		// most of why this protocol uses JSOX rather than JSON.
+		cell( w.created instanceof Date ? w.created.toLocaleString()
+			: ( w.created ? String( w.created ) : "" ) );
+		cell( w.id, "id" );
+
+		const td = document.createElement( "td" );
+		const button = document.createElement( "button" );
+		button.className = "danger";
+		button.textContent = "Delete";
+		// Say WHY it cannot be pressed, rather than leaving a dead button.
+		if( !adminEnabled ) {
+			button.disabled = true;
+			button.title = "set VOX_ADMIN_TOKEN on the server to enable deletion";
+		} else if( w.players ) {
+			button.disabled = true;
+			button.title = "someone is in this world";
+		} else {
+			button.addEventListener( "click", ()=> del( w ) );
+		}
+		td.appendChild( button );
+		tr.appendChild( td );
+		tbody.appendChild( tr );
+	}
+	el( "worlds" ).hidden = false;
+	el( "limits" ).hidden = false;
+}
+
+async function del( w ) {
+	const label = ( w.name || w.type ) + " (" + w.id + ")";
+	if( !confirm( "Delete " + label + "?\n\nThis cannot be undone: the world's"
+		+ " descriptor is its whole identity, so its terrain cannot be"
+		+ " regenerated afterwards." ) ) return;
+	if( !tokenField.value ) { say( "enter the admin token first", "warn" ); return; }
+
+	busy( true );
+	say( "deleting " + label + " ..." );
+	try {
+		await ask( { op:"deleteWorld", id:w.id, token:tokenField.value },
+			"worldDeleted" );
+		say( "deleted " + label, "ok" );
+	} catch( err ) {
+		say( "could not delete " + label + ": " + err.message, "err" );
+	} finally {
+		busy( false );
+	}
+	// Re-read rather than splicing the row out: the player counts and the
+	// `current` flag are live, and this is the cheap way to not show a stale
+	// list after a change.
+	await refresh();
+}
+
+el( "refresh" ).addEventListener( "click", refresh );
+refresh();
+</script>
+</body>
+</html>

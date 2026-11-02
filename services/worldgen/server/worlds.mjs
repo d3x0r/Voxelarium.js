@@ -99,6 +99,24 @@ export function list() {
 	return [ ...worlds.values() ];
 }
 
+// Forget a world. Returns the descriptor that was removed, or null if there was
+// no such id.
+//
+// This deletes the world's entire durable IDENTITY: because generation is a
+// pure function of (descriptor, position), dropping the descriptor is what makes
+// the universe unreachable -- there is nothing else of it here to delete. What
+// it does NOT touch is the voxelarium server's sector storage, which holds the
+// sectors players edited; see the note on handleDeleteWorld in server/pawn.mjs
+// for why those are left behind and what it would take to reclaim them.
+export function remove( id ) {
+	const world = worlds.get( id );
+	if( !world ) return null;
+	worlds.delete( id );
+	flush();
+	console.log( "worldgen: deleted world", id, world.type, world.name ?? "" );
+	return world;
+}
+
 // True when a world was made by an older build of its generator, so cached
 // sectors for it cannot be trusted. Callers decide what to do about it --
 // regenerate, or pin the world to its old version.

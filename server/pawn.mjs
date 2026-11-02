@@ -35,6 +35,14 @@ const JITTER_MS = Number( process.env.VOX_JITTER_MS ) || 0;
 if( LATENCY_MS || JITTER_MS )
 	console.log( "artificial latency:", LATENCY_MS + "ms +/-" + JITTER_MS + "ms" );
 
+// Whether this server will delete worlds at all -- see handleDeleteWorld. Read
+// once, at load, so the answer the world list advertises and the answer the
+// delete handler gives cannot disagree.
+const ADMIN_ENABLED = !!process.env.VOX_ADMIN_TOKEN;
+console.log( ADMIN_ENABLED
+	? "admin ops enabled (VOX_ADMIN_TOKEN is set)"
+	: "admin ops disabled; set VOX_ADMIN_TOKEN to allow world deletion" );
+
 l.storageSetup.then( ()=>{
 	l.storage.addEncoders( [ { tag:"pwn", p:Pawn, f:pawnEncode } ] );
 	l.storage.addDecoders( [ { tag:"pwn", p:Pawn, f:pawnDecode } ] );
@@ -184,6 +192,8 @@ export class Pawn {
 			this.handleRefresh( msg );
 		} else if( msg.op === "worlds" ) {
 			this.handleListWorlds( msg );
+		} else if( msg.op === "deleteWorld" ) {
+			this.handleDeleteWorld( msg );
 		} else {
 			console.log( "Unhandled pawn message:", msg);
 		}
@@ -288,13 +298,68 @@ export class Pawn {
 			for( const pawn of l.pawns.values() )
 				if( pawn.world_id )
 					here.set( pawn.world_id, ( here.get( pawn.world_id ) || 0 ) + 1 );
-			this.send( { op:"worlds", worlds: ( worlds || [] ).map( w => ( {
-				...w, players: here.get( w.id ) || 0,
-				current: w.id === this.world_id,
-			} ) ) } );
+			this.send( { op:"worlds", admin: ADMIN_ENABLED,
+				worlds: ( worlds || [] ).map( w => ( {
+					...w, players: here.get( w.id ) || 0,
+					current: w.id === this.world_id,
+				} ) ) } );
 		} catch( err ) {
 			console.warn( "listWorlds failed for pawn", this.id, "-", err.message );
 			this.send( { op:"worlds", error: err.message } );
+		}
+	}
+
+	// Destroy a world. For admin.html; nothing in the game asks for this.
+	//
+	// Gated on VOX_ADMIN_TOKEN, and REFUSED when that is unset rather than
+	// allowed. There is no user database yet -- nothing here can tell an
+	// administrator from a visitor -- the game server is reachable from wherever
+	// it is hosted, and "delete any world" is as destructive as this protocol
+	// gets, so the default has to be off. A shared secret is not real
+	// authentication and is not meant to be; it is the smallest thing that keeps
+	// the op from existing until someone deliberately turns it on, and it should
+	// be replaced when the user-database service lands.
+	//
+	// Occupied worlds are refused too. Evicting live players is a different
+	// feature -- they would need somewhere to go and to be told why -- and
+	// deleting the ground from under someone is not a thing to do by accident.
+	// The player count travels with the world list, so the page sees it coming.
+	//
+	// WHAT THIS DOES NOT DELETE: the sectors players edited. Those live in this
+	// server's object storage under flat "sec/<world>/<cluster>/x,y,z" keys with
+	// no per-world index (see server/sectorStore.mjs -- flat keys are what make
+	// a lookup one get with no tree to walk), so they cannot be enumerated and
+	// are left behind. They are unreachable, since nothing points at the id any
+	// more, but they are not reclaimed. Doing it properly needs an index of
+	// which sectors a world has stored, which is a storage-layout decision and
+	// not something to improvise inside a delete handler.
+	async handleDeleteWorld( msg ) {
+		const fail = ( message )=> {
+			console.warn( "deleteWorld refused for pawn", this.id, "-", message );
+			this.send( { op:"worldDeleted", id: msg.id, error: message } );
+		};
+
+		if( !ADMIN_ENABLED )
+			return fail( "world deletion is off on this server"
+				+ " - set VOX_ADMIN_TOKEN to enable it" );
+		if( msg.token !== process.env.VOX_ADMIN_TOKEN )
+			return fail( "bad admin token" );
+		if( !msg.id ) return fail( "no world id" );
+
+		let players = 0;
+		for( const pawn of l.pawns.values() )
+			if( pawn.world_id === msg.id ) players++;
+		if( players )
+			return fail( players + ( players === 1 ? " player is" : " players are" )
+				+ " in that world" );
+
+		try {
+			const world = await worldgen.deleteWorld( msg.id );
+			console.log( "pawn", this.id, "deleted world", msg.id, world?.name ?? "",
+				"- its stored sectors are orphaned, not reclaimed" );
+			this.send( { op:"worldDeleted", id: msg.id, ok:true, world } );
+		} catch( err ) {
+			fail( err.message );
 		}
 	}
 

@@ -12,7 +12,8 @@ import * as worlds from "./worlds.mjs";
 //
 // Ops:
 //   createWorld  { type?, seed?, config?, name? } -> { op:"world", world }
-//   getWorld     { id }                           -> { op:"world", world }
+//   getWorld     { id }                           -> { op:"world", world|null }
+//   deleteWorld  { id }                           -> { op:"world", deleted:true, world }
 //   listWorlds   {}                               -> { op:"worlds", worlds }
 //   listGenerators {}                             -> { op:"generators", generators }
 //   generateSector { world, x, y, z, size? }      -> { op:"sector", ... }
@@ -67,11 +68,32 @@ class Protocol extends Protocol_ {
 			}
 		} );
 
+		// A world that is not here answers `world: null`, NOT an error.
+		//
+		// The distinction is load-bearing on the caller's side: pawn.mjs
+		// deliberately treats a null as "it really is gone, make a replacement"
+		// and a rejection as "I could not ask, keep what the pawn has", because
+		// conflating them once destroyed worlds during a worldgen blip. This
+		// used to reply with an error, which turns into a rejection in
+		// server/worldgen.mjs -- so "I looked, it isn't there" was indis-
+		// tinguishable from a dropped connection, the replacement path was
+		// unreachable, and a pawn pointing at a world that no longer exists
+		// could never be moved off it. Nothing noticed while worlds were only
+		// ever created; admin deletion is what makes a world actually vanish.
+		//
+		// An error reply here is now reserved for a real failure to answer.
 		this.on( "getWorld", ( ws, msg ) => {
-			const world = worlds.get( msg.id );
-			if( world ) ws.send( { op: "world", tag: msg.tag, world } );
-			else ws.send( { op: "error", tag: msg.tag, of: "getWorld", id: msg.id,
-				message: "no such world" } );
+			ws.send( { op: "world", tag: msg.tag, world: worlds.get( msg.id ) } );
+		} );
+
+		// Replies on the "world" op, like createWorld and getWorld, so it needs
+		// no new reply route in the caller -- `deleted` is what tells them apart.
+		this.on( "deleteWorld", ( ws, msg ) => {
+			const world = worlds.remove( msg.id );
+			if( world ) ws.send( { op: "world", tag: msg.tag, deleted: true,
+				id: msg.id, world } );
+			else ws.send( { op: "error", tag: msg.tag, of: "deleteWorld",
+				id: msg.id, message: "no such world" } );
 		} );
 
 		this.on( "listWorlds", ( ws, msg ) => {
