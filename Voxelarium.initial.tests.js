@@ -62,6 +62,9 @@ import ( "./Voxelarium.js" ).then ( (V)=>{
 			window.addEventListener( "resize", ()=>{
 				myPerspective( Voxelarium.camera.projectionMatrix, 90, window.innerWidth / window.innerHeight, 0.01, 10000 );
 				renderer.setSize( window.innerWidth, window.innerHeight )
+				// A shorter window shows less of the list, so the stop and the
+				// pan limits have to be measured again.
+				if( listStop.top !== null ) fitList( listStop.top, listStop.bottom );
 			} );
 
 			scene = new THREE.Scene();
@@ -143,6 +146,15 @@ import ( "./Voxelarium.js" ).then ( (V)=>{
 
 			Voxelarium.controls.setDOM( renderer.domElement );
 
+			// Scrolling pans the page. On 'wheel' and not 'mousewheel': the
+			// legacy event gameMouse listens for is not fired by current
+			// browsers, and what it feeds -- cursorDistance -- is unused, so
+			// there is nothing here to collide with.
+			renderer.domElement.addEventListener( "wheel", ( e )=>{
+				e.preventDefault();
+				view.panBy( -e.deltaY * WHEEL_SCALE );
+			}, { passive:false } );
+
 		}
 
 
@@ -150,12 +162,92 @@ import ( "./Voxelarium.js" ).then ( (V)=>{
 		const CLOCK_MS = new URLSearchParams( location.search ).has( "clockms" ) ? 0 : 1000;
 		let lastClock = 0;
 
+		// Where the page is looking, and the glide between stops.
+		//
+		// This moves camera.matrix.origin, not camera.position. The camera here
+		// is matrixAutoUpdate:false, so `position` is a value nothing reads back
+		// -- matrix is the camera, and three.js/personalFill.js makes
+		// matrix.origin a live view onto its translation. The renderer copies
+		// matrix into matrixWorld whenever matrixWorldNeedsUpdate is set, which
+		// is why that has to be raised on every change.
+		//
+		// The game mouse builds its ray from camera.matrix.origin too, so the
+		// picking follows the pan with nothing to keep in step.
+		const PAN_MARGIN = 0.03;      // breathing room at the edge of the view
+		const PAN_RATE = 6;           // approach, per second
+		const WHEEL_SCALE = 0.0008;   // world units per unit of wheel delta
+
+		const view = {
+			y : 0,
+			target : 0,
+			min : 0,                   // most negative pan allowed
+			max : 0,                   // never above the title
+			set( y ) {
+				this.y = y;
+				camera.matrix.origin.y = y;
+				camera.matrixWorldNeedsUpdate = true;
+			},
+			clamp( y ) { return Math.min( this.max, Math.max( this.min, y ) ); },
+			panTo( y ) { this.target = this.clamp( y ); },
+			panBy( d ) { this.target = this.clamp( this.target + d ); },
+			// Exponential approach: quick off the mark, settling rather than
+			// stopping dead. Frame-rate independent because the per-second rate
+			// is exponentiated by the elapsed time, not multiplied by it -- the
+			// naive `d * rate * dt` overshoots and rings on a long frame.
+			update( dt ) {
+				const want = this.clamp( this.target );
+				const d = want - this.y;
+				if( Math.abs( d ) < 1e-5 ) { if( this.y !== want ) this.set( want ); return; }
+				this.set( this.y + d * ( 1 - Math.exp( -PAN_RATE * dt ) ) );
+			},
+		};
+
+		// Half the visible height at the plane the text sits on (z=0, camera at
+		// 0.8). Read from the projection actually loaded rather than assumed --
+		// two conventions write this matrix on this page, see the note in
+		// gameMouse.setMouseRay -- and guarded because a zero-sized window makes
+		// the aspect, and then the matrix, NaN.
+		function halfViewHeight() {
+			const f = camera.projectionMatrix.elements[ 5 ];
+			return 0.8 / ( f ? f : 1 );
+		}
+
+		// Set once the world list exists; `pending` covers a name entered before
+		// the list has arrived from the server. top/bottom are kept so the fit
+		// can be redone when the window changes shape -- how much of the list
+		// fits is a function of the view height, and a stop measured for the old
+		// one would either clip the list or let the pan run past its end.
+		const listStop = { y : null, pending : false, top : null, bottom : null };
+
+		// Where to stop so the list is readable, and how far panning may go.
+		function fitList( top, bottom ) {
+			listStop.top = top; listStop.bottom = bottom;
+			const halfH = halfViewHeight();
+			const height = top - bottom;
+			// A list shorter than the view wants centring; a longer one wants its
+			// top under the top edge, and then you scroll.
+			const stop = height <= 2 * halfH
+				? ( top + bottom ) / 2
+				: top + PAN_MARGIN - halfH;
+			// The furthest down panning may go: far enough to bring the last row
+			// to the bottom edge, and never less far than the stop itself.
+			view.min = Math.min( 0, stop, bottom - PAN_MARGIN + halfH );
+			listStop.y = stop;
+			if( listStop.pending ) { listStop.pending = false; view.panTo( stop ); }
+		}
+
+		function showList() {
+			if( listStop.y === null ) listStop.pending = true;
+			else view.panTo( listStop.y );
+		}
+
 		function animate() {
 			var delta = clock.getDelta();
 			const nowMs = performance.now();
 
 			Voxelarium.controls.update(delta);
 			TimeGradient.update(delta);
+			view.update(delta);
 
 			// Once a second, not once a frame.
 			//
@@ -382,6 +474,12 @@ import ( "./Voxelarium.js" ).then ( (V)=>{
 						cursor.THREE_solid.visible = false;
 						menuItem_PlayGame.THREE_solid.visible = true;
 						menuItem_EnterName.THREE_solid.visible = false;
+						// The name is settled, so the next thing to do is pick a
+						// world. Pan down to the list rather than leaving it
+						// below the fold -- with more than a handful of worlds
+						// most of it is off the bottom of the screen, and
+						// nothing on the title view says it is there.
+						showList();
 					}else {
 						playerName.setText( text )
 						cursor.THREE_solid.position.x = -1 + (1/80)*8*cursorPos;
@@ -509,6 +607,15 @@ import ( "./Voxelarium.js" ).then ( (V)=>{
 					menuRow( worlds.length ? "+ Create New World" : "+ Create New World (none yet)",
 						y, detailsize, blueGlow, whiteGradient,
 						()=> enterWorld( Voxelarium.db.world.createWorld() ) );
+					// How far the pan may travel, and where it stops. Measured
+					// from the rows actually laid out -- the list length is the
+					// server's to decide, and with two dozen worlds most of it
+					// is below the bottom of the screen.
+					//
+					// The create row sits at `y` and nothing steps past it, so
+					// that is the bottom edge; the top edge is the first row's y
+					// plus one glyph height.
+					fitList( listTop + 8 * detailsize, y );
 				} );
 				line = listTop - 10 * detailsize * 6;
 
