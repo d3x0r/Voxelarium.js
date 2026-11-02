@@ -415,9 +415,6 @@ export function buildField( sector, border = BORDER.outside ) {
 	// Per axis, not one N. World sectors are cubic, but a cluster need not be:
 	// the front page's text clusters are 80 x 8 x 1, one voxel deep.
 	const NX = cluster.sectorSizeX, NY = cluster.sectorSizeY, NZ = cluster.sectorSizeZ;
-	const DX = NX + 2, DY = NY + 2, DZ = NZ + 2;
-	const data = new Float32Array( DX * DY * DZ );
-	const elem = new Uint16Array( DX * DY * DZ );
 
 	const types = Voxelarium.Voxels.types;
 	const voidType = types[ 0 ];
@@ -452,6 +449,45 @@ export function buildField( sector, border = BORDER.outside ) {
 		neighbours.set( k, found );
 		return found;
 	};
+	// A neighbour only counts once it has voxels to read.
+	const usable = ( sx, sy, sz ) => {
+		const n = neighbourAt( sx, sy, sz );
+		return !!( n && n.data?.data );
+	};
+
+	// EACH SECTOR OWNS ITS PLUS EDGE; the minus edge belongs to the neighbour.
+	//
+	// Samples sit at voxel centres, so a cell lies BETWEEN two of them: with the
+	// ring on both sides the cells span voxel pairs (-1,0), (0,1) ... (N-1,N).
+	// The +x neighbour's own first cell is its (-1,0), which in world terms is
+	// that same (N-1,N) -- so the cell on a shared face was meshed TWICE, once
+	// by each sector, from identical samples. Measured on a live world: the two
+	// meshes carried bit-identical vertices on their shared plane, 4004 of them
+	// on one face of one sector, 5.1% of that sector's geometry for a single
+	// face. Six faces, so roughly a third of all isosurface geometry was a
+	// coincident duplicate -- paid for in memory, in fill, and in the z-fighting
+	// two surfaces in the same place produce.
+	//
+	// Dropping the MINUS ring makes the ranges contiguous instead of
+	// overlapping: this sector meshes (0,1) ... (N-1,N) and the next starts at
+	// (N,N+1). Every cell is meshed exactly once, by the sector on its minus
+	// side, which still reads across the join through its own plus ring.
+	//
+	// Only where that neighbour EXISTS, though. Nothing else will ever draw the
+	// cell otherwise, so a sector at the edge of the streamed region, and every
+	// sector of a finite cluster -- the front page's text is one sector, one
+	// voxel deep, with no neighbours in any direction -- keeps its minus ring
+	// and caps itself as before. The choice is per axis and re-made on every
+	// mesh, so when the minus neighbour does arrive this sector is rebuilt
+	// (see remeshSector) and gives the cell up then.
+	const lowRing = [ !usable( -1, 0, 0 ), !usable( 0, -1, 0 ), !usable( 0, 0, -1 ) ];
+	// Voxel index of grid sample 0 on each axis: -1 with a minus ring, 0 without.
+	const base = [ lowRing[0] ? -1 : 0, lowRing[1] ? -1 : 0, lowRing[2] ? -1 : 0 ];
+	const DX = NX + 1 + ( lowRing[0] ? 1 : 0 );
+	const DY = NY + 1 + ( lowRing[1] ? 1 : 0 );
+	const DZ = NZ + 1 + ( lowRing[2] ? 1 : 0 );
+	const data = new Float32Array( DX * DY * DZ );
+	const elem = new Uint16Array( DX * DY * DZ );
 
 	for( let z = 0; z < DZ; z++ ) {
 		for( let y = 0; y < DY; y++ ) {
@@ -459,7 +495,7 @@ export function buildField( sector, border = BORDER.outside ) {
 				// x fastest, then y, then z -- the order MT2 indexes with
 				// (z*dim0*dim1 + y*dim0 + x).
 				const di = ( z * DY + y ) * DX + x;
-				const vx = x - 1, vy = y - 1, vz = z - 1;
+				const vx = x + base[0], vy = y + base[1], vz = z + base[2];
 
 				// Border ring: read the neighbouring sector so the two surfaces
 				// continue into each other instead of each capping itself.
@@ -533,7 +569,36 @@ export function buildField( sector, border = BORDER.outside ) {
 		}
 	}
 
-	return { data, elem, dims: [ DX, DY, DZ ], N: NX, NX, NY, NZ };
+	// `base` is the voxel index of grid sample 0 per axis -- -1 where a minus
+	// ring was kept, 0 where it was dropped -- so callers can turn a grid
+	// coordinate back into a position. `lowRing` says which faces carry a ring,
+	// which blurField needs to know what is interior.
+	return { data, elem, dims: [ DX, DY, DZ ], base, lowRing, N: NX, NX, NY, NZ };
+}
+
+// Keep the tetrahedron split a function of WORLD position, not of this grid.
+//
+// Marching tetrahedra alternates how it cuts each cube, on the parity of the
+// cell's coordinates -- and MT2 tests the parity of its own grid indices. That
+// was fine while every sector's grid started at the same offset (voxel -1) and
+// sector sizes were even, because then local parity and world parity agreed by
+// luck. Dropping the minus ring moves a grid's origin by one, so a sector that
+// dropped it tessellated its cubes the OPPOSITE way from the neighbour meshing
+// the cell next door -- and a tessellation mismatch across a join is exactly
+// what pulls a one-voxel feature apart. Measured: 84 vertices' worth of
+// difference between the same sphere meshed as two sectors and as one.
+//
+// So shift the checkerboard by however far this grid's origin is from the
+// convention MT2 assumes. The sector's own position is in it too, which makes
+// this correct for odd sector sizes as well -- those were already inconsistent
+// between neighbours and nothing noticed, since the world is 32 cubed.
+function tetParity( sector, field ) {
+	const b = field.base;
+	const sum = sector.pos.x * field.NX + sector.pos.y * field.NY
+		+ sector.pos.z * field.NZ + b[0] + b[1] + b[2];
+	// +3 so that the all-rings-kept case (base -1,-1,-1) comes out 0, i.e.
+	// unchanged from what this produced before there was a choice.
+	return ( ( sum + 3 ) & 1 ) ? 1 : 0;
 }
 
 // Round off a field in place, N passes of a 7-tap average.
@@ -552,12 +617,17 @@ function blurField( field, passes ) {
 	const [ DX, DY, DZ ] = field.dims;
 	const src = field.data;
 	const planeStride = DX * DY;
+	// Where the interior starts depends on whether this axis kept its minus
+	// ring: with one, sample 0 is ring and the interior begins at 1; without,
+	// sample 0 IS interior. The plus ring is always the last sample.
+	const [ lx, ly, lz ] = field.lowRing
+		? field.lowRing.map( r => r ? 1 : 0 ) : [ 1, 1, 1 ];
 	let a = src, b = new Float32Array( src.length );
 	for( let p = 0; p < passes; p++ ) {
 		b.set( a );
-		for( let z = 1; z < DZ - 1; z++ )
-			for( let y = 1; y < DY - 1; y++ )
-				for( let x = 1; x < DX - 1; x++ ) {
+		for( let z = lz; z < DZ - 1; z++ )
+			for( let y = ly; y < DY - 1; y++ )
+				for( let x = lx; x < DX - 1; x++ ) {
 					const i = ( z * DY + y ) * DX + x;
 					// Average over the INTERIOR neighbours only. The border ring
 					// is an assertion about what lies outside the sector, not a
@@ -566,11 +636,11 @@ function blurField( field, passes ) {
 					// voxel deep, so both z neighbours are ring -- two passes
 					// pulled every glyph negative and the letters vanished.
 					let sum = a[ i ], n = 1;
-					if( x > 1 )      { sum += a[ i - 1 ]; n++; }
+					if( x > lx )     { sum += a[ i - 1 ]; n++; }
 					if( x < DX - 2 ) { sum += a[ i + 1 ]; n++; }
-					if( y > 1 )      { sum += a[ i - DX ]; n++; }
+					if( y > ly )     { sum += a[ i - DX ]; n++; }
 					if( y < DY - 2 ) { sum += a[ i + DX ]; n++; }
-					if( z > 1 )      { sum += a[ i - planeStride ]; n++; }
+					if( z > lz )     { sum += a[ i - planeStride ]; n++; }
 					if( z < DZ - 2 ) { sum += a[ i + planeStride ]; n++; }
 					b[ i ] = sum / n;
 				}
@@ -682,9 +752,12 @@ export function meshSectorDual( sector, opts = {} ) {
 			const v = helper.pts[ idx[ c ] ];
 			const o = fi * 3 + c;
 			if( !v ) continue;
-			position[ o*3 + 0 ] = ox + ( v[0] - 0.5 ) * s;
-			position[ o*3 + 1 ] = oy + ( v[1] - 0.5 ) * s;
-			position[ o*3 + 2 ] = oz + ( v[2] - 0.5 ) * s;
+			// `base` is the voxel index of grid sample 0 on each axis, which
+			// is -1 only where the minus ring was kept -- see buildField.
+			// Hard-coding -0.5 here assumed it always was.
+			position[ o*3 + 0 ] = ox + ( v[0] + field.base[0] + 0.5 ) * s;
+			position[ o*3 + 1 ] = oy + ( v[1] + field.base[1] + 0.5 ) * s;
+			position[ o*3 + 2 ] = oz + ( v[2] + field.base[2] + 0.5 ) * s;
 
 			color1[ o*3 + 0 ] = cA.face[0];
 			color1[ o*3 + 1 ] = cA.face[1];
@@ -740,7 +813,8 @@ export function meshSector( sector, opts = {} ) {
 
 	const field = buildField( sector, border );
 	if( opts.blur > 0 ) blurField( field, opts.blur );
-	const result = mt2( field.data, field.dims, { elements: { data: field.elem } } );
+	const result = mt2( field.data, field.dims,
+		{ elements: { data: field.elem }, parity: tetParity( sector, field ) } );
 
 	const verts = result.vertices;
 	if( !verts.length ) return null;
@@ -817,9 +891,12 @@ export function meshSector( sector, opts = {} ) {
 			const vi = face[ c ];
 			const o = fi * 3 + c;
 			const v = verts[ vi ];
-			position[ o*3 + 0 ] = ox + ( v[0] - 0.5 ) * s;
-			position[ o*3 + 1 ] = oy + ( v[1] - 0.5 ) * s;
-			position[ o*3 + 2 ] = oz + ( v[2] - 0.5 ) * s;
+			// `base` is the voxel index of grid sample 0 on each axis, which
+			// is -1 only where the minus ring was kept -- see buildField.
+			// Hard-coding -0.5 here assumed it always was.
+			position[ o*3 + 0 ] = ox + ( v[0] + field.base[0] + 0.5 ) * s;
+			position[ o*3 + 1 ] = oy + ( v[1] + field.base[1] + 0.5 ) * s;
+			position[ o*3 + 2 ] = oz + ( v[2] + field.base[2] + 0.5 ) * s;
 
 			color1[ o*3 + 0 ] = cA.face[0];
 			color1[ o*3 + 1 ] = cA.face[1];

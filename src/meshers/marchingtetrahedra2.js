@@ -85,7 +85,15 @@ return function(data, dims, opts) {
 	const dim0 = dims[0];	
 	const dim1 = dims[1];	
 	const dim01 = dim0*dim1;
-	const dim2 = dims[2];	
+	const dim2 = dims[2];
+	// Which way each cube is split into tetrahedra alternates like a
+	// checkerboard, and two grids meshing the SAME cell must agree on it or
+	// their surfaces are tessellated differently and a thin feature can come
+	// apart at the join. The test below is on the grid's own indices, so a
+	// caller whose grid does not start at a world-aligned origin has to say so:
+	// `parity` is added before the test, which shifts the whole checkerboard.
+	// 0 (the default) is the behaviour this always had.
+	const parity = ( opts && opts.parity ) ? 1 : 0;
    const vertices = []
     , faces = [];
    // per vertex, like MT3/MT4 hand the grid buffer: the elements at the two
@@ -330,7 +338,7 @@ function tetCompute( values, geometry, invert ) {
 				d = data[ z * dim01 + (y+1) * dim0 + (x+1) ]; values[1][3] = d ? d : -1e-30;
 				if( !z ) continue;
 
-				const alt = (x+y+z)&1;
+				const alt = (x+y+z+parity)&1;
 				cellBase = (z-1) * dim01 + y * dim0 + x;
 				for( let tet of tetTable[alt] ) {
 					for( let i = 0; i < 4; i++ ) {
