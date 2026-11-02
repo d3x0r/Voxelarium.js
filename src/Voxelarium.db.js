@@ -204,7 +204,11 @@ function flushRemeshQueue() {
 	let done = 0;
 	for( const s of remeshQueue ) {
 		remeshQueue.delete( s );
-		remeshSector( s );
+		// rebuildOne, NOT remeshSector: the queue must not expand. A queued
+		// sector that re-queued its own neighbours would ripple outward from
+		// every arrival until the whole world had been rebuilt, repeatedly.
+		// Whoever enqueued this sector is responsible for its neighbours.
+		rebuildOne( s );
 		done++;
 		if( performance.now() - started >= REMESH_BUDGET_MS ) break;
 	}
@@ -233,7 +237,35 @@ meshLayersReady.then( ( loaded ) => {
 		console.log( "[meshLayers] table loaded,", sectors.length, "sector(s) re-queued" );
 } );
 
-function remeshSector( sector ) {
+// Every sector whose own mesh depends on this one's contents: all 26, not 6.
+//
+// The isosurface meshes over an (N+2)^3 grid whose border ring is read from the
+// ADJACENT SECTORS (see buildField), and that ring includes the EDGES and
+// CORNERS of the cube -- so a sector's geometry depends on its 12 edge and 8
+// corner neighbours as well as its 6 faces. Measured, on a throwaway cluster
+// with the real buildField: filling the +x face neighbour changes only the face
+// sample, filling the +x+y edge neighbour changes the edge sample, and the
+// corner sample stays at vacuum until the +x+y+z sector exists.
+//
+// Not sector.near_sectors, which is declared `new Array(27)` -- it was meant to
+// hold the whole neighbourhood -- but which createSector only ever fills six
+// entries of, from NormalBasePosition. So the diagonals were not merely skipped
+// here; there was nothing to walk.
+function* neighbourhood( sector ) {
+	const cluster = sector.cluster;
+	const { x, y, z } = sector.pos;
+	for( let dz = -1; dz <= 1; dz++ )
+		for( let dy = -1; dy <= 1; dy++ )
+			for( let dx = -1; dx <= 1; dx++ ) {
+				if( !dx && !dy && !dz ) continue;
+				const near = cluster.getSector( x + dx, y + dy, z + dz, true );
+				if( near ) yield near;
+			}
+}
+
+// Rebuild ONE sector's meshes. Nothing else -- see remeshSector for the
+// neighbours, which must not recurse or a single arrival would walk the world.
+function rebuildOne( sector ) {
 	try {
 		const mesher = sector.cluster?.mesher;
 		if( !mesher ) return;
@@ -255,26 +287,39 @@ function remeshSector( sector ) {
 		mesher.MakeSectorRenderingData( sector );
 		attachSectorMesh( sector );
 		attachSmoothMesh( sector );
-
-		// Neighbours too: whether a face is drawn depends on what is adjacent,
-		// so changing this sector changes which faces its neighbours show.
-		// Without this, streaming sectors leave solid seams between them.
-		for( const near of sector.near_sectors ) {
-			if( !near || !near.solid_geometry ) continue;
-			near.Flag_Render_Dirty = true;
-			// Same ordering trap as above -- a neighbour may never have been
-			// meshed either.
-			if( !near.data.FaceCulling ) {
-				near.culler = mesher.culler;
-				mesher.initCulling( near );
-			}
-			mesher.SectorUpdateFaceCulling( near, true );
-			mesher.MakeSectorRenderingData( near );
-			attachSectorMesh( near );
-			attachSmoothMesh( near );
-		}
 	} catch( err ) {
 		console.log( "remesh failed:", err.message );
+	}
+}
+
+// Rebuild a sector and everything that reads it.
+//
+// Neighbours matter for two separate reasons, and both are per-sector state
+// baked at mesh time rather than anything consulted while drawing:
+//   - the cube mesher hides faces that touch a solid neighbour, so changing
+//     this sector changes which faces the neighbours draw;
+//   - the isosurface reads the neighbours for its border ring, so a sector
+//     meshed while a neighbour was still missing capped itself off at vacuum
+//     and never heard that the neighbour arrived.
+//
+// That second one is the seam: streaming delivers sectors in nearest-first
+// order, so a sector is routinely meshed before some of its neighbours exist,
+// and the surfaces then curve away to their own boundaries instead of
+// continuing into each other. Fixing only the faces left every EDGE and CORNER
+// join wrong, permanently.
+//
+// The neighbours go through the coalescing queue rather than being rebuilt
+// inline. Twenty-six synchronous rebuilds per arriving sector is exactly the
+// burst that queue and its time budget exist to absorb, and during streaming
+// the neighbours are usually about to arrive and be queued anyway -- the Set
+// collapses the repeats.
+function remeshSector( sector ) {
+	rebuildOne( sector );
+	for( const near of neighbourhood( sector ) ) {
+		// Never meshed means nothing is attached and nothing is stale; it will
+		// be meshed when its own data lands.
+		if( !near.solid_geometry ) continue;
+		remeshSectorSoon( near );
 	}
 }
 
