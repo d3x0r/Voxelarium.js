@@ -492,39 +492,58 @@ export class Pawn {
 
 		const keyOf = ( x, y, z ) => ( cid || "-" ) + ":" + x + "," + y + "," + z;
 
-		// Nearest-first, so the sector underfoot arrives before the horizon.
-		// Stored sectors are resolved individually (they are the exception);
-		// everything else accumulates into generator batches.
+		// One ordered pipeline, in WALK order, carrying both kinds of sector.
+		//
+		// Stored sectors used to be sent the moment the walk met them, while
+		// generated ones waited for a batch of 32 -- so a stored sector at the
+		// edge of the sphere overtook generated sectors right next to the
+		// player, and what arrived was a scattered list rather than the
+		// nearest-first order the walk had carefully produced. The sphere index
+		// is strictly nearest-first (verified: zero out-of-order steps over its
+		// 73 offsets at 3/2); the scattering was entirely here, in the sending.
+		//
+		// So a stored sector is now parked in the same list with its message
+		// already built, a generated one with `msg` still null, and the flush
+		// fills in the blanks and then sends the whole batch IN ORDER. Batching
+		// the generator calls is preserved; only the ordering changes.
 		let pending = [];
 
 		const flush = async () => {
 			if( !pending.length ) return;
 			const batch = pending; pending = [];
-			let reply;
-			try {
-				reply = await worldgen.generateSectors( wid,
-					batch.map( s => ( { x:s.x, y:s.y, z:s.z } ) ), size );
-			} catch( err ) {
-				// Unmark every one of them: not delivered, so still owed.
-				for( const s of batch ) queued.delete( keyOf( s.x, s.y, s.z ) );
-				nLost += batch.length;
-				console.warn( "generate batch of", batch.length, "failed for",
-					this.id, "-", err.message, "- will be re-offered" );
-				return;
-			}
-			for( const s of reply.sectors || [] ) {
-				const k = keyOf( s.x, s.y, s.z );
-				if( this.send( { op:"sector", wid, cid, pos:{ x:s.x, y:s.y, z:s.z },
-					data:s.data, dens:s.dens, empty:s.empty, modified:false, push:true } ) ) {
-					nGenerated++;
-					sent.add( k );
+
+			const toGenerate = batch.filter( e => !e.msg );
+			if( toGenerate.length ) {
+				let reply = null;
+				try {
+					reply = await worldgen.generateSectors( wid,
+						toGenerate.map( e => ( { x:e.x, y:e.y, z:e.z } ) ), size );
+				} catch( err ) {
+					// Leave them unmarked -- not delivered, so still owed. The
+					// STORED entries in this batch are unaffected and still go.
+					console.warn( "generate batch of", toGenerate.length, "failed for",
+						this.id, "-", err.message, "- will be re-offered" );
 				}
-				queued.delete( k );
+				const answered = new Map();
+				for( const s of reply?.sectors || [] )
+					answered.set( keyOf( s.x, s.y, s.z ), s );
+				for( const e of toGenerate ) {
+					const s = answered.get( e.k );
+					if( !s ) continue;              // unanswered: stays owed
+					e.generated = true;
+					e.msg = { op:"sector", wid, cid, pos:{ x:e.x, y:e.y, z:e.z },
+						data:s.data, dens:s.dens, empty:s.empty,
+						modified:false, push:true };
+				}
 			}
-			// Anything the generator did not answer for stays unmarked too.
-			for( const s of batch ) {
-				const k = keyOf( s.x, s.y, s.z );
-				if( queued.delete( k ) ) nLost++;
+
+			for( const e of batch ) {
+				queued.delete( e.k );
+				if( !e.msg ) { nLost++; continue; }
+				if( this.send( e.msg ) ) {
+					sent.add( e.k );
+					if( e.generated ) nGenerated++; else nStored++;
+				} else nLost++;
 			}
 		};
 
@@ -535,19 +554,14 @@ export class Pawn {
 			if( sent.has( k ) || queued.has( k ) ) continue;
 
 			// A player-modified sector overrides whatever the generator would
-			// make, so storage has to be consulted before batching.
+			// make, so storage has to be consulted before batching. It joins the
+			// same ordered list rather than jumping the queue -- see flush.
 			const stored = await sectorStore.load( wid, cid, x, y, z );
-			if( stored ) {
-				if( this.send( { op:"sector", wid, cid, pos:{ x, y, z },
-					data:stored.data, dens:stored.dens, modified:true, push:true } ) ) {
-					nStored++;
-					sent.add( k );
-				} else nLost++;
-				continue;
-			}
-
 			queued.add( k );
-			pending.push( { x, y, z } );
+			pending.push( stored
+				? { x, y, z, k, msg:{ op:"sector", wid, cid, pos:{ x, y, z },
+					data:stored.data, dens:stored.dens, modified:true, push:true } }
+				: { x, y, z, k, msg:null } );
 			if( pending.length >= STREAM_BATCH ) await flush();
 		}
 		await flush();
