@@ -406,6 +406,23 @@ const STREAM_RANGE_H = Number( globalThis.process?.env?.VOX_RANGE_H ) || 3;
 const STREAM_RANGE_V = Number( globalThis.process?.env?.VOX_RANGE_V ) || 2;
 const lastNeed = { x:null, y:null, z:null };
 
+// Ask again on a slow repeat, not only when the player crosses into a new
+// sector.
+//
+// Crossing was the ONLY trigger, and the server answers a `need` by walking the
+// sphere and skipping everything it has already delivered -- so a sector that
+// went missing (a generator batch that failed, a send onto a socket that had
+// gone away) had nothing that would ever ask for it again. Stand still and the
+// hole stays a hole for the whole session; the only cure was a reconnect, which
+// clears the server's record of what it sent.
+//
+// A repeat is nearly free on both ends: the walk is a few hundred Set lookups
+// for a client that already has everything, and the reply is empty. What it
+// buys is that "still owed" is retried on its own, which is what makes a hole
+// eventually fill in.
+const NEED_REPEAT_MS = 5000;
+let lastNeedAt = 0;
+
 // Streaming counters: separates "nothing is arriving" from "everything
 // arriving is empty" from "arriving but never meshed into the scene".
 const pushStats = { total:0, filled:0, empty:0, meshed:0 };
@@ -886,13 +903,19 @@ class Db  {
 			const sx = Math.floor( ( o.x / unit ) / size );
 			const sy = Math.floor( ( o.y / unit ) / size );
 			const sz = Math.floor( ( o.z / unit ) / size );
-			if( sx !== lastNeed.x || sy !== lastNeed.y || sz !== lastNeed.z ) {
+			const now = Date.now();
+			const crossed = sx !== lastNeed.x || sy !== lastNeed.y || sz !== lastNeed.z;
+			if( crossed || now - lastNeedAt >= NEED_REPEAT_MS ) {
 				lastNeed.x = sx; lastNeed.y = sy; lastNeed.z = sz;
+				lastNeedAt = now;
 				db.websocket.send( { op:"need", wid:db.world.id, cid:cluster.id,
 					size, rangeH:STREAM_RANGE_H, rangeV:STREAM_RANGE_V,
 					pos:{ x:o.x / unit, y:o.y / unit, z:o.z / unit } } );
-				console.log( "-> need sectors around", sx+","+sy+","+sz,
-					"range", STREAM_RANGE_H+"/"+STREAM_RANGE_V );
+				// Only the crossings are worth a line; the repeats are a
+				// heartbeat and would bury the log.
+				if( crossed )
+					console.log( "-> need sectors around", sx+","+sy+","+sz,
+						"range", STREAM_RANGE_H+"/"+STREAM_RANGE_V );
 			}
 		}
 

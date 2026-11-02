@@ -466,11 +466,31 @@ export class Pawn {
 		}
 	}
 
+	// `sentSectors` records what was DELIVERED, never what was merely intended.
+	//
+	// It used to be marked the moment a sector was picked up by the walk, before
+	// storage had been consulted and long before the generator had answered --
+	// and it is the record that makes a sector never be offered again. So any
+	// sector lost between those two points was lost PERMANENTLY, for the life of
+	// the connection: a generateSectors batch that rejected (a worldgen blip, a
+	// timeout, one bad sector failing the whole batch), a send onto a socket that
+	// had gone away, a walk abandoned half way through because the client
+	// vanished. The server had already written them down as sent. That is why
+	// holes never filled in no matter how long you waited -- nothing was going to
+	// try again, and only a reconnect clears the set.
+	//
+	// Now a key is added only once a message for it has actually gone out, and a
+	// batch that fails leaves its sectors unmarked so the next `need` picks them
+	// up. `queued` keeps the walk from asking for the same sector twice while a
+	// batch is in flight, which is the one thing marking-early was doing usefully.
 	async streamSphere( wid, cid, size, cx, cy, cz, rangeH, rangeV ) {
 		const offsets = sphere( rangeH, rangeV );
 		const sent = this.sentSectors || ( this.sentSectors = new Set() );
-		let nStored = 0, nGenerated = 0;
+		const queued = new Set();
+		let nStored = 0, nGenerated = 0, nLost = 0;
 		const t0 = Date.now();
+
+		const keyOf = ( x, y, z ) => ( cid || "-" ) + ":" + x + "," + y + "," + z;
 
 		// Nearest-first, so the sector underfoot arrives before the horizon.
 		// Stored sectors are resolved individually (they are the exception);
@@ -480,32 +500,53 @@ export class Pawn {
 		const flush = async () => {
 			if( !pending.length ) return;
 			const batch = pending; pending = [];
-			const reply = await worldgen.generateSectors( wid,
-				batch.map( s => ( { x:s.x, y:s.y, z:s.z } ) ), size );
+			let reply;
+			try {
+				reply = await worldgen.generateSectors( wid,
+					batch.map( s => ( { x:s.x, y:s.y, z:s.z } ) ), size );
+			} catch( err ) {
+				// Unmark every one of them: not delivered, so still owed.
+				for( const s of batch ) queued.delete( keyOf( s.x, s.y, s.z ) );
+				nLost += batch.length;
+				console.warn( "generate batch of", batch.length, "failed for",
+					this.id, "-", err.message, "- will be re-offered" );
+				return;
+			}
 			for( const s of reply.sectors || [] ) {
-				nGenerated++;
-				this.send( { op:"sector", wid, cid, pos:{ x:s.x, y:s.y, z:s.z },
-					data:s.data, dens:s.dens, empty:s.empty, modified:false, push:true } );
+				const k = keyOf( s.x, s.y, s.z );
+				if( this.send( { op:"sector", wid, cid, pos:{ x:s.x, y:s.y, z:s.z },
+					data:s.data, dens:s.dens, empty:s.empty, modified:false, push:true } ) ) {
+					nGenerated++;
+					sent.add( k );
+				}
+				queued.delete( k );
+			}
+			// Anything the generator did not answer for stays unmarked too.
+			for( const s of batch ) {
+				const k = keyOf( s.x, s.y, s.z );
+				if( queued.delete( k ) ) nLost++;
 			}
 		};
 
 		for( const o of offsets ) {
-			if( !this.ws ) return;                 // client went away mid-walk
+			if( !this.ws ) break;                  // client went away mid-walk
 			const x = cx + o.x, y = cy + o.y, z = cz + o.z;
-			const k = ( cid || "-" ) + ":" + x + "," + y + "," + z;
-			if( sent.has( k ) ) continue;
-			sent.add( k );
+			const k = keyOf( x, y, z );
+			if( sent.has( k ) || queued.has( k ) ) continue;
 
 			// A player-modified sector overrides whatever the generator would
 			// make, so storage has to be consulted before batching.
 			const stored = await sectorStore.load( wid, cid, x, y, z );
 			if( stored ) {
-				nStored++;
-				this.send( { op:"sector", wid, cid, pos:{ x, y, z },
-					data:stored.data, dens:stored.dens, modified:true, push:true } );
+				if( this.send( { op:"sector", wid, cid, pos:{ x, y, z },
+					data:stored.data, dens:stored.dens, modified:true, push:true } ) ) {
+					nStored++;
+					sent.add( k );
+				} else nLost++;
 				continue;
 			}
 
+			queued.add( k );
 			pending.push( { x, y, z } );
 			if( pending.length >= STREAM_BATCH ) await flush();
 		}
@@ -513,7 +554,11 @@ export class Pawn {
 		if( nStored || nGenerated )
 			console.log( "streamed", nStored + nGenerated, "sectors to", this.id,
 				"(" + nStored + " stored, " + nGenerated + " generated) in",
-				( Date.now() - t0 ) + "ms" );
+				( Date.now() - t0 ) + "ms"
+				+ ( nLost ? " - " + nLost + " not delivered, still owed" : "" ) );
+		else if( nLost )
+			console.log( "stream: nothing delivered to", this.id, "-", nLost,
+				"sector(s) still owed" );
 		else
 			console.log( "stream: nothing new for", this.id,
 				"- all", offsets.length, "already sent" );
