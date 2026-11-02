@@ -691,6 +691,9 @@ function dualHelper() {
 // The two differ in where the vertices come from -- MT2 puts one on each
 // crossed edge, the dual puts one per cell and joins them -- so this is the
 // comparison worth looking at, not a different way of drawing the same points.
+// Half a voxel, added to every 3D3 vertex. See the note at the position write.
+const DUAL_SHIFT = 0.5;
+
 export function meshSectorDual( sector, opts = {} ) {
 	const border = opts.border || BORDER.outside;
 	const cluster = sector.cluster;
@@ -699,11 +702,34 @@ export function meshSectorDual( sector, opts = {} ) {
 	const field = buildField( sector, border );
 	if( opts.blur > 0 ) blurField( field, opts.blur );
 
+	// 3D3 is a SIGNED DISTANCE mesher: negative is inside. Voxelarium's field
+	// is a DENSITY: positive is inside. Convert at the seam.
+	//
+	// The two conventions are opposite and 3D3 is self-consistent about its own
+	// -- the crossing code negates on read so that its `d > 0` means inside
+	// ("d is > 0 and e < 0 which puts e outside and d inside"), and the face
+	// orientation reads the raw value with "inside (data < 0) corners". Both
+	// agree that the input is an SDF. Handed a density instead, every tet is
+	// classified the wrong way round, and the surface comes out correct in
+	// POSITION but wound inside-out: measured on a sphere of radius 10 in one
+	// sector, marching tetrahedra gave a signed volume of +4167.9 against a
+	// true 4188.8, and the dual gave -4162.4. Right magnitude, wrong sign --
+	// every triangle facing in.
+	//
+	// MT2 does the same conversion, just on its own read (`d ? -d : -1e-30`).
+	// Done in place because buildField hands back a fresh array each call and
+	// nothing below this reads field.data.
+	for( let i = 0; i < field.data.length; i++ ) field.data[ i ] = -field.data[ i ];
+
 	const helper = dualHelper();
 	dmt3( field.data, field.dims, {
 		geometryHelper : helper,
 		elements : { data: field.elem },
 		smoothShade : !!opts.smoothShade,
+		// Same reason as meshSector: 3D3 splits cubes on the parity of its own
+		// grid indices, so two dual sectors whose grids start at different
+		// offsets would tessellate inconsistently where they meet.
+		parity : tetParity( sector, field ),
 	} );
 	if( !helper.faces.length ) return null;
 
@@ -755,9 +781,25 @@ export function meshSectorDual( sector, opts = {} ) {
 			// `base` is the voxel index of grid sample 0 on each axis, which
 			// is -1 only where the minus ring was kept -- see buildField.
 			// Hard-coding -0.5 here assumed it always was.
-			position[ o*3 + 0 ] = ox + ( v[0] + field.base[0] + 0.5 ) * s;
-			position[ o*3 + 1 ] = oy + ( v[1] + field.base[1] + 0.5 ) * s;
-			position[ o*3 + 2 ] = oz + ( v[2] + field.base[2] + 0.5 ) * s;
+			// DUAL_SHIFT: 3D3 reports a vertex relative to its cell's CORNER
+			// where MT2 reports it relative to the sample, so the dual's output
+			// lands half a voxel low on every axis.
+			//
+			// Measured by evaluating the DENSITY FIELD at each mesh's vertices
+			// -- a vertex that sits on the surface reads 0 -- over one real
+			// sector: MT2 averaged 0.0017, while the dual averaged a fully
+			// saturated 1.0 as written, and 0.0041 once shifted by exactly +0.5
+			// on all three axes. -0.5 leaves it at 1.0 and +1 gives 0.93, so it
+			// is this and not a near miss.
+			//
+			// NB the field test is the one that can see this; comparing the two
+			// meshes' vertices to each other cannot. Their vertices sample the
+			// surface at different places by construction (MT2 one per crossed
+			// EDGE, the dual one per CELL), so a nearest-vertex distance between
+			// them reads about half a voxel whether or not either is correct.
+			position[ o*3 + 0 ] = ox + ( v[0] + field.base[0] + 0.5 + DUAL_SHIFT ) * s;
+			position[ o*3 + 1 ] = oy + ( v[1] + field.base[1] + 0.5 + DUAL_SHIFT ) * s;
+			position[ o*3 + 2 ] = oz + ( v[2] + field.base[2] + 0.5 + DUAL_SHIFT ) * s;
 
 			color1[ o*3 + 0 ] = cA.face[0];
 			color1[ o*3 + 1 ] = cA.face[1];

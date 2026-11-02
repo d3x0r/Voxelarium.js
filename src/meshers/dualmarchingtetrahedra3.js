@@ -981,6 +981,12 @@ for( let o of tetNearMap )
 	, faces = opts.faces || []
 	, faceNormals  = []
 	const smoothShade = opts.smoothShade || false;
+	// Which way each cube splits into tetrahedra alternates like a checkerboard,
+	// and the test below is on this grid's own indices -- so two grids meshing
+	// the same cell only agree if their origins are world-aligned the same way.
+	// A caller whose grid starts elsewhere shifts the checkerboard with this.
+	// 0 is the behaviour this always had. Same fix as marchingtetrahedra2.js.
+	const tetParityShift = ( opts && opts.parity ) ? 1 : 0;
 	const showGrid = opts.showGrid;
 	// how far each polygon's centre is pulled from its ring's average toward its
 	// edge's crossing (see emitHex/emitSquare).
@@ -1252,7 +1258,7 @@ function edgeT( t ) {
 }
 function computeEdges( x, y, z ) {
 	//		if( x < 10 || x > 20 ) continue;
-	let odd = (( x + y + z ) &1);
+	let odd = (( x + y + z + tetParityShift ) &1);
 	cellOrigin[0] = x-0.5;  // grid space (like -3D.js / MT4); the grid shader looks elements up by position
 	cellOrigin[1] = y-0.5;
 	cellOrigin[2] = z-0.5;
@@ -1990,7 +1996,7 @@ function computeAllEdges( x, y, z ) {
 		if( x >= (dim0-1)) tetSkip |= 1;
 		if( y >= (dim1-1)) tetSkip |= 2;
 		if( z >= (dim2-1)) tetSkip |= 4;
-		const odd = (( x + y + z ) &1);
+		const odd = (( x + y + z + tetParityShift ) &1);
 		let tv = null;
 		for( let tet = 0; tet < 5; tet++ ) {
 			if( tetMasks[odd][tet] & tetSkip ) continue;
@@ -2276,7 +2282,7 @@ function computeAllEdges( x, y, z ) {
 		while( (ef_queue.length>0 ) ) {
 			({x,y,z,e} = ef_queue.shift());
 			const offset = (x + (y*dim0) + z*dim0*dim1);
-			const odd = (x+y+z)&1;
+			const odd = (x+y+z+tetParityShift)&1;
 
 			// the tets around this (sign-change) edge, in order around it.
 			const ring = tetNearMap[odd][e].ring;
@@ -2339,7 +2345,7 @@ function computeAllEdges( x, y, z ) {
 
 			const offset = (x + (y*dim0) + z*dim0*dim1);
 			const baseOffset = offset*5;
-			const odd = (x+y+z)&1;
+			const odd = (x+y+z+tetParityShift)&1;
 
 			if( !processCube( x, y, z, offset, fromTet ) ) continue;
 
