@@ -19,7 +19,7 @@ const WS = ( sack )?sack.WebSocket.Client : WebSocket;
 
 import {JSOX} from "jsox"
 import {encodeVoxels, decodeVoxels, encodeDensity, decodeDensity} from "./voxelCodec.mjs"
-import {meshSector, isoMaterial, resetTypeColors} from "./meshers/sectorIsosurface.js"
+import {meshSector, meshSectorDual, isoMaterial, resetTypeColors} from "./meshers/sectorIsosurface.js"
 import {invalidateTextureArray} from "./meshers/voxelTextureArray.js"
 import {meshLayersReady} from "./meshLayers.js"
 
@@ -99,7 +99,12 @@ function attachSmoothMesh( sector ) {
 	const parent = sector.cluster?.THREE_solid;
 	if( !parent ) return;
 	try {
-		const geometry = meshSector( sector );
+		// Dual marching tetrahedra near the player, marching tetrahedra beyond.
+		// `lodDual` is remembered so a sector that changes band can be spotted
+		// and re-meshed when the player moves -- see refreshLod.
+		const dual = useDualFor( sector );
+		sector.lodDual = dual;
+		const geometry = dual ? meshSectorDual( sector ) : meshSector( sector );
 
 		// Replace rather than accumulate: a sector re-meshes on every edit and
 		// every neighbour arrival, and the old geometry holds GPU buffers.
@@ -425,6 +430,68 @@ const streamArg = ( name, env, dflt )=> {
 };
 const STREAM_RANGE_H = streamArg( "rangeh", "VOX_RANGE_H", 3 );
 const STREAM_RANGE_V = streamArg( "rangev", "VOX_RANGE_V", 2 );
+
+// Level of detail: how many sectors out from the player get the DUAL mesher.
+//
+//   ?dual=1   the 3x3x3 around the player
+//   ?dual=2   5x5x5
+//   0 (default) off -- everything is marching tetrahedra
+//
+// OFF BY DEFAULT, and that is not timidity: the two meshers do not produce the
+// same surface, so every boundary between a dual sector and an MT2 one is a
+// visible ledge. MT2 puts a vertex on each crossed EDGE, so its surface passes
+// through the cell faces; the dual puts one per CELL and joins them, so its
+// surface runs between voxel centres and comes out inset. Measured on a live
+// sector, sampling 1441 MT2 vertices against the nearest dual vertex: mean
+// 0.511 voxels apart, the histogram piled at 0.5, max 0.96. Half a voxel, by
+// construction, not noise -- and it is an inset along the normal rather than a
+// translation, so it cannot be cancelled by shifting the geometry.
+//
+// It also costs: the same sector meshed both ways came out 53292 vertices for
+// MT2 against 139248 for the dual, 2.6x, which is the reason to want it only
+// near the player in the first place.
+//
+// So this is a switch to look through, not a default to ship. Making it one
+// needs the two surfaces reconciled -- which is a mesher question, not a
+// streaming one.
+const DUAL_RANGE = ( () => {
+	const q = globalThis.location?.search
+		? new URLSearchParams( globalThis.location.search ).get( "dual" ) : null;
+	const n = Number( q ?? globalThis.process?.env?.VOX_DUAL_RANGE ?? 0 );
+	return Number.isFinite( n ) && n > 0 ? Math.min( 8, Math.floor( n ) ) : 0;
+} )();
+if( DUAL_RANGE ) console.log( "[lod] dual marching tetrahedra within",
+	DUAL_RANGE, "sector(s) of the player" );
+
+// Which band a sector is in. Chebyshev distance, so the dual region is a tidy
+// cube of sectors rather than a ragged ball.
+//
+// `lastNeed` is where the player is, in sector coordinates -- it is maintained
+// by animate() for the streaming request and is exactly the same question, so
+// there is no second copy of it to drift.
+function useDualFor( sector ) {
+	if( !DUAL_RANGE || lastNeed.x === null ) return false;
+	if( !sector.cluster?.id ) return false;        // ephemeral: text, menus
+	return Math.max( Math.abs( sector.pos.x - lastNeed.x ),
+		Math.abs( sector.pos.y - lastNeed.y ),
+		Math.abs( sector.pos.z - lastNeed.z ) ) <= DUAL_RANGE;
+}
+
+// The player moved into a new sector, so the bands moved with them. Re-mesh
+// only the sectors that actually changed band; the rest are already right.
+function refreshLod() {
+	if( !DUAL_RANGE ) return;
+	const cluster = db.world?.currentCluster;
+	if( !cluster ) return;
+	let changed = 0;
+	for( const s of cluster.SectorList ) {
+		if( !s.solid_geometry ) continue;          // never meshed; nothing to swap
+		if( !!s.lodDual === useDualFor( s ) ) continue;
+		remeshSectorSoon( s );
+		changed++;
+	}
+	if( changed ) console.log( "[lod]", changed, "sector(s) changed band" );
+}
 const lastNeed = { x:null, y:null, z:null };
 
 // Ask again on a slow repeat, not only when the player crosses into a new
@@ -934,9 +1001,14 @@ class Db  {
 					pos:{ x:o.x / unit, y:o.y / unit, z:o.z / unit } } );
 				// Only the crossings are worth a line; the repeats are a
 				// heartbeat and would bury the log.
-				if( crossed )
+				if( crossed ) {
 					console.log( "-> need sectors around", sx+","+sy+","+sz,
 						"range", STREAM_RANGE_H+"/"+STREAM_RANGE_V );
+					// The detail bands are anchored to the player, so they move
+					// with them. lastNeed was updated just above, so this reads
+					// the new centre.
+					refreshLod();
+				}
 			}
 		}
 
