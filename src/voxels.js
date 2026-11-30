@@ -1,5 +1,6 @@
 import {JSOX} from "jsox"
 import {Voxelarium} from "./Voxelarium.core.js"
+import {importJSOX} from "./importJSOX.js"
 // Also publishes Voxelarium.VoxelType, which is how the type files reach it:
 // they are fetched and eval'd rather than imported, so they have globals and
 // nothing else. See the loader below.
@@ -208,9 +209,7 @@ Voxelarium.Voxels.load = async function( m, cb, req ) {
 	const { sack } = await import("@d3x0r/sack-gui").catch( err=>({sack:null }));
 	const http = sack?.HTTP;
 
-	import( "./voxels/inventory.jsox").then( module=>{
-		return module.default
-	}).then( (content)=>{
+	importJSOX( new URL( "./voxels/inventory.jsox", import.meta.url ).href ).then( (content)=>{
 		loadList = content;
 		loaded = 0;
 		loading = 0;

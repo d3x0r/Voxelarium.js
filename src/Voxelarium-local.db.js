@@ -200,7 +200,11 @@ function loadVoxels(cb, val){
 
 function initialVoxelTypeLoad(cb,required) {
     console.log( "Loading initial voxels...")
-    Voxelarium.Voxels.load( 254, ()=>{
+    // A page can bring its own inventory (the dual view does -- see
+    // src/dualViewVoxels.js) by setting db.voxelLoader before init().
+    const load = db.voxelLoader
+        || ( (done)=>Voxelarium.Voxels.load( 254, done, required ) );
+    load( ()=>{
         // Declarative: id, title, attributes, texture. See src/voxelWire.js for
         // why the source-code form had to go -- and note it had to go NOW
         // regardless of taste, because the loader imports the type files as

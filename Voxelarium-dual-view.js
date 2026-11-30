@@ -1,85 +1,33 @@
 import {Voxelarium} from "./src/Voxelarium.core.js"
-//import {JSOX} from "/node_modules/jsox/lib/jsox.mjs"
-//import {config} from "/config.jsox";
 
-const loginPort = 0;//config.login.port;
-
-//const login = await import("http://localhost:"+loginPort+"/login/webSocketClient.js" );
-//import {Popup,popups} from "/node_modules/@d3x0r/popups/popups.mjs"
-if( "undefined" !== typeof login && login ) {
-
-
-const style = document.createElement( "link" );
-style.rel = "stylesheet";
-//style.href = "/node_modules/@d3x0r/popups/styles.css";
-style.href = "/node_modules/@d3x0r/popups/dark-styles.css";
-document.head.insertBefore( style, document.head.childNodes[0] || null );
-
-
-let loggedIn = false;
-const loginForm = popups.makeLoginForm( async (loginType)=>{
-	// type === 1 if created
-	// loginType === false if guest
-	// loginType === true if user login
-	console.log( "parameter is guest?:", loginType );
-	//console.log( "login form event" );
-	//debugger;
-	Voxelarium.login.hide();
-	const info = await login.connection.request( "d3x0r.org", "Voxelarium(js)" );
-	// info returns my name (as given from (the service?))
-	console.log( "service information:", info );
-	if( info ) {
-		loggedIn = true;  // allow socket to close. (maybe even CLOSE it?)
-		Voxelarium.db.connect( info.svc ); // no port specified...  should have an expectation too
-		Voxelarium.renderer.domElement.focus();
-
-	} else {
-		popups.Alert( "Service failed to be found" );
-		Voxelarium.login.show();
-	}
-
-} , { useForm:"http://localhost:"+loginPort+"/login/loginForm.html"
-	, useSashForm:null//"http://localhost:"+loginPort+"/login/pickSashForm.html"
-	, sashScript : null//"http://localhost:"+loginPort+"/login/pickSashForm.js"
-	, wsLoginClient:login.connection} );
-
-const loginSocket = login.openSocket( "ws://localhost:"+loginPort+""/*, "login" */ );
-loginSocket.then( (ws)=>{
-
-	ws.on( "close", reconnect );
-	function reconnect(code,reason){
-		if( !loggedIn )
-		login.openSocket( "ws://localhost:"+loginPort+""/*, "login" */ ).then( (ws)=>{
-			//loginForm.setSocket( ws );
-			ws.on( "close", reconnect );
-			return ws;
-		})
-	}
-	
-		
-	Voxelarium.login = loginForm;
-
-})
-
-} else {
-//		loggedIn = true;  // allow socket to close. (maybe even CLOSE it?)
-		Voxelarium.db.connect( null ); // no port specified...  should have an expectation too
-		//Voxelarium.renderer.domElement.focus();
-
-}
+// Library entry for index2-dual-view.html -- the relativity demo.
+//
+// A cut-down Voxelarium.js for a page that must run from a PLAIN STATIC SERVER:
+//   - no world service: src/Voxelarium-local.db.js answers init() locally and
+//     the page builds its own world (Voxelarium-Editor-dual-view.js);
+//   - no world voxel types: src/dualViewVoxels.js registers a small rigid set,
+//     so nothing is fetched but code;
+//   - no post-processing: two cameras into two viewports, drawn directly.
+// It shares everything else with the main editor, which is why it was able to
+// rot: this copy was still building a WebGLRenderer and the old EffectComposer
+// chain after the rest moved to WebGPURenderer.
 
 const readies = [];
 Voxelarium.onready = function(cb) {
 	readies.push(cb);
 }
 
-window.Voxelarium = Voxelarium;
+globalThis.Voxelarium = window.Voxelarium = Voxelarium;
 Object.assign( Voxelarium, { VERSION : "0.0.1",
 	  Settings : {
 	     VR : false,
 	     AltSpace : false,
-	      use_basic_material : true,
-	      use_vive : false,
+	     // false: the Lorentz material IS the page. (This defaulted to true and
+	     // relied on the page's updateVoxelariumSettings() to turn it off, but
+	     // that hook cannot fire under ESM -- see the note in Voxelarium.js.)
+	     use_basic_material : false,
+	     use_vive : false,
+	     glow_xray : false,
 	  }
 	}
 );
@@ -90,41 +38,24 @@ if( typeof updateVoxelariumSettings === 'function' ){
 
 Object.freeze( Voxelarium.Settings );
 
-import THREE from "../three.loader.js"
+import THREE from "./three.loader.js"
 
 import  "./three.js/personalFill.js"
 
 import {db} from "./src/Voxelarium-local.db.js"
+import {loadDualViewVoxels} from "./src/dualViewVoxels.js"
 
-//if( Voxelarium.Settings.AltSpace )
-//   var altspace = import( "./AltSpaceVR/dist/altspace.js" );
+db.voxelLoader = loadDualViewVoxels;
+db.connect( null );
 
-Voxelarium.Stats = function(){};  //(!Voxelarium.Settings.VR)?import( './three.js/js/stats.min.js' ):
+Voxelarium.Stats = function(){};
 
-
-if( Voxelarium.Settings.VR ) {
-  import( './three.js/AltSpace_WebVR_fill.js');
-
-  if( Voxelarium.Settings.AltSpace )
-	  import( './three.js/js/controls/AltSpaceControls.js' );
-  else
-  	;//import( './three.js/js/controls/VRControls.js' );
-  //import( './three.js/js/effects/VREffect.js' );
-
-  //import( './three.js/js/vr/ViveController.js' );
-  //import( './three.js/js/vr/PaintViveController.js' );
-  import( './src/VoxelariumViveController.js' );
-  //import( './three.js/js/vr/WebVR.js' );
-  import( './three.js/jsM/loaders/OBJLoader.js' );
-}
-
-
-Voxelarium.clock = new THREE.Clock()
+Voxelarium.clock = new THREE.Timer()
 
 Voxelarium.controls = { orbit:null
 	, natural : null
-	, game : null 
-	, core : null 
+	, game : null
+	, core : null
 	, setDOM(dom ) {
 		Voxelarium.controls.orbit.setDOM(dom);
 		Voxelarium.controls.game.setDOM(dom);
@@ -137,47 +68,33 @@ Voxelarium.controls = { orbit:null
 	}
 }
 
-
-//if( !Voxelarium.Settings.use_basic_material )
 import {myPerspective} from './three.js/my_perspective.js'
-import {glow} from "./three.js/glow-dual.renderer.js";
 
-import( "./three.js/jsm/renderers/Projector.js" )
-import( "./three.js/three.js.post/shaders/CopyShader.js")
-import( "./three.js/three.js.post/shaders/HorizontalBlurShader.js")
-import( "./three.js/three.js.post/shaders/VerticalBlurShader.js")
-import( "./three.js/three.js.post/EffectComposer.js").then( ()=>{
-	import( "./three.js/three.js.post/BloomPass.js")
-	import( "./three.js/three.js.post/ClearPass.js")
-	import( "./three.js/three.js.post/MaskPass.js")
-	import( "./three.js/three.js.post/RenderPass.js")
-	import( "./three.js/three.js.post/ShaderPass.js")
-	import( "./three.js/three.js.post/TexturePass.js")
-})
-
-
-
-
-Voxelarium.camera2 = new THREE.OrthographicCamera( -2, 2, window.innerHeight/(window.innerWidth/4), -window.innerHeight/(window.innerWidth/4), -500, 500 );//90, window.innerWidth / window.innerHeight, 0.001, 10000 );
+// Left half: orthographic overview. Right half: the observer's perspective.
+//
+// The orthographic camera copies the observer's pose, so depth is flattened
+// and anything BEHIND you would draw over the same spot as what is in front.
+// near = 0 clips it. The clip happens after the vertex shader, against the
+// position the Lorentz material outputs, so it trims what ends up behind you
+// after contraction / light delay / aberration -- which is what you would see.
+// (It was -500: everything within 500 units either side.)
+Voxelarium.camera2 = new THREE.OrthographicCamera( -2, 2, window.innerHeight/(window.innerWidth/4), -window.innerHeight/(window.innerWidth/4), 0, 500 );
 Voxelarium.camera = new THREE.PerspectiveCamera( 90, window.innerWidth/2 / window.innerHeight, 0.001, 10000 );
 // recomputes using a slightly different procedure than ThreeJS.
 myPerspective( Voxelarium.camera.projectionMatrix, 90, window.innerWidth/2 / window.innerHeight, 0.01, 10000 );
 
-  import {controls as oControls } from "./three.js/orbit_controls.js"
-  Voxelarium.controls.orbit = new oControls(Voxelarium.camera);
-  import {controls as nControls } from "./three.js/NaturalCamera.js"
-  Voxelarium.controls.natural = new nControls(Voxelarium.camera);
-  import {controls as gControls } from "./three.js/gameMouse.js"
-  Voxelarium.controls.game = new gControls(Voxelarium.camera);
-  import {controls as coreControls } from "./src/controls-local.js"
-  Voxelarium.controls.core = new coreControls(Voxelarium.camera);
-
-
+import {controls as oControls } from "./three.js/orbit_controls.js"
+Voxelarium.controls.orbit = new oControls(Voxelarium.camera);
+import {controls as nControls } from "./three.js/NaturalCamera.js"
+Voxelarium.controls.natural = new nControls(Voxelarium.camera);
+import {controls as gControls } from "./three.js/gameMouse.js"
+Voxelarium.controls.game = new gControls(Voxelarium.camera);
+import {controls as coreControls } from "./src/controls-local.js"
+Voxelarium.controls.core = new coreControls(Voxelarium.camera);
 
 //--- fonts ---
 Voxelarium.Fonts = {};
 import( "./src/fonts/TI99.js")
-//import( "./src/fonts/msyh1.js")
 
 import( "./src/constants.js")
 import( "./src/bitstream.js")  // read and write bits
@@ -187,30 +104,29 @@ import( "./src/cluster.js")
 import( "./src/world.js")
 
 import( "./src/geometrybasicbuffer.js")
-import( "./src/geometrybuffer.js")
+import( "./src/geometrybuffer.js").then( (module)=>Voxelarium.GeometryBuffer = module.GridGeometryBuffer );
 import( "./src/geometrymaterial-lt.js")
 import( "./src/geometrybuffer.mono.js")
 import( "./src/geometrymaterial.mono.js")
-import( "./src/textureAtlas.canvas.js")
 
 import( "./src/voxelSelector.js")
 
 import( "./src/sorting.tree.js")
 import( "./src/mesher.basic.js")
 
-import( "./src/voxels.js" )  // must be after atlas
+import( "./src/voxels.js" )
 
-
-import( "./src/voxel_inventory.js")  // must be after voxels
+// No inventory and no texture atlas: the inventory only existed to show the
+// types, which is also what loaded their textures into the atlas, and this
+// page's types (src/dualViewVoxels.js) are untextured.
 
 function tick() {
-	if( Voxelarium.World && Voxelarium.Inventory  && Voxelarium.db && Voxelarium.Voxels && Voxelarium.Sector)
-        {
-            Voxelarium.TextureAtlas.init( 32, 64 );
-            if( readies.length ) readies[0]();
-        } else setTimeout( tick, 100 );
+	if( Voxelarium.GeometryShader && Voxelarium.GeometryBuffer && Voxelarium.World
+	 && Voxelarium.db && Voxelarium.Voxels && Voxelarium.Sector
+	 && Voxelarium.BasicMesher )
+	{
+		if( readies.length ) readies[0]();
+	} else setTimeout( tick, 100 );
 }tick();
 
-//Object.freeze( Voxelarium );
-//Voxelarium.freeze();
-export {Voxelarium,glow}
+export {Voxelarium}

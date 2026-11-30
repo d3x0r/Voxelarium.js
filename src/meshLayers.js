@@ -1,4 +1,5 @@
 import { Voxelarium } from "./Voxelarium.core.js"
+import { importJSOX } from "./importJSOX.js"
 
 // Which mesher owns a voxel.
 //
@@ -33,9 +34,9 @@ export const LAYER = { cube: "cube", iso: "iso", shape: "shape" };
 // meshed in that window are re-meshed once it lands (Voxelarium.db.js waits on
 // meshLayersReady).
 let tableLoaded = false;
-export const meshLayersReady = import( "./voxels/meshLayer.jsox" )
-	.then( module => {
-		setMeshLayerTable( module.default );
+export const meshLayersReady = importJSOX( new URL( "./voxels/meshLayer.jsox", import.meta.url ).href )
+	.then( table => {
+		setMeshLayerTable( table );
 		tableLoaded = true;
 		return true;
 	} )

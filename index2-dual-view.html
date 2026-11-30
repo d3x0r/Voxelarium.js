@@ -6,8 +6,10 @@
 {
   "imports": {
     "jsox": "./node_modules/jsox/lib/jsox.mjs",
-    "@d3x0r/user-database-remote/service": "./node_modules/@d3x0r/user-database-remote/serviceLogin.mjs",
-    "three/webgpu": "./node_modules/three/build/three.webgpu.js "
+    "three": "./node_modules/three/build/three.webgpu.js",
+    "three/webgpu": "./node_modules/three/build/three.webgpu.js",
+    "three/tsl": "./node_modules/three/build/three.tsl.js",
+    "three/addons/": "./node_modules/three/examples/jsm/"
   }
 }
 </script>
@@ -36,6 +38,34 @@ canvas {
 body{
 	margin:0;
 }
+/* Marks the observer in the orthographic (left) view. That camera copies the
+   observer's pose and its view is symmetric, so "you" are always the exact
+   centre of the left half: 25vw across, 50vh down. */
+.youMarker {
+	position:fixed;
+	left:25vw;
+	top:50vh;
+	width:0;
+	height:0;
+	z-index:2;
+	pointer-events:none;
+}
+.youMarker::before, .youMarker::after {
+	content:"";
+	position:absolute;
+	background:white;
+	box-shadow:0 0 3px black;
+}
+.youMarker::before { left:-12px; top:-1px; width:24px; height:2px; }
+.youMarker::after  { left:-1px; top:-12px; width:2px; height:24px; }
+.youMarker span {
+	position:absolute;
+	left:8px;
+	top:6px;
+	color:white;
+	font:600 12px sans-serif;
+	text-shadow:0 0 3px black;
+}
 </style>
 
 </head>
@@ -60,11 +90,12 @@ will release the mouse; Tab will release the mouse also.
 <label><input ID="sldSpeed1" type="range" min=0 max=100 value=0> Velocity 1</label><span ID="txtSpeed1"></span>
 <label><input ID="sldSpeed2" type="range" min=0 max=100 value=0> Velocity 2</label><span ID="txtSpeed2"></span><br>
 <label><input ID="chkLockD" type="checkbox" checked="true"> Lock Direction | </label>
-<label> Direction 1<input ID="sldDir1" type="range" min=0 max=360 value=0><span ID="spanDir1"></span></label>
-<label> Direction 2<input ID="sldDir2" type="range" min=0 max=360 value=0><span ID="spanDir2"></span></label>
+<label> Direction 1<input ID="sldDir1" type="range" min=0 max=360 value=90><span ID="spanDir1"></span></label>
+<label> Direction 2<input ID="sldDir2" type="range" min=0 max=360 value=90><span ID="spanDir2"></span></label>
 <br><label>Now<input ID="sldTime" type="range" min=-100 max=100 value=0><span ID="spanTime"></span></label>
 <br><label>Position: <span ID="spanPosition"></span></label>
 </div>
+<div class="youMarker"><span>you</span></div>
 </body>
 
 <SCRIPT>

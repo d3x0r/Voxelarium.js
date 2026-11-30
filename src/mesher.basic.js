@@ -669,7 +669,10 @@ Voxelarium.BasicMesher = function(  ) {
                                     // isosurface over them. Handing them to the other
                                     // pass means handing them to no pass: the front page
                                     // drew four meshes of zero vertices.
-                                    else if( !cluster.uiCluster && !isCubeType( voxel ) )
+                                    // `allCubes` is the same answer for a whole WORLD:
+                                    // the dual-view page has no isosurface pass at all,
+                                    // so it draws every type as a cube.
+                                    else if( !cluster.uiCluster && !cluster.allCubes && !isCubeType( voxel ) )
                                         Draw = false;
 									else if( voxel.properties.Draw_TransparentRendering )
 										{ Draw = false; sector.Flag_Void_Transparent = false; }

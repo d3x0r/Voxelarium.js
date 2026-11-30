@@ -693,7 +693,9 @@ function onTouchCancel(event) {
 		this.enabled = true;
 		scope.object.matrixWorldNeedsUpdate = true;
 		if( scope.domElement ){
-			if( !Voxelarium.inventory  ){
+			// Voxelarium.Inventory is absent on a page that does not load it (the
+			// dual view has no inventory and no texture atlas).
+			if( !Voxelarium.inventory && Voxelarium.Inventory ){
 				var inventory_geometryShader = Voxelarium.Settings.use_basic_material
 						? new THREE.MeshBasicMaterial()
 						: Voxelarium.GeometryShader( { unlit: true } );
