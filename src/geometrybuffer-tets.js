@@ -1,5 +1,5 @@
 
-import * as THREE from "../three.js/build/three.module.js"
+import THREE from "../three.loader.js"
 
 	// barycentric coordinate anchors.
 	const face_i = [1,0,0];

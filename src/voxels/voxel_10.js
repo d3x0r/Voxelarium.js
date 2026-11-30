@@ -1,4 +1,8 @@
-Voxelarium.Voxels.add( "BlackRock White", {
+Voxelarium.Voxels.add( class BlackRockWhite extends Voxelarium.VoxelType {
+static id = 10;
+static title = "BlackRock White";
+static properties = {
+    rigid : false,
     Draw_TransparentRendering:0,
     Draw_FullVoxelOpacity:1,
     BvProp_CombinableWith_GreenAcid : 0,
@@ -10,5 +14,6 @@ Voxelarium.Voxels.add( "BlackRock White", {
     FaceColor :  new THREE.Vector4( 0,0,0, 1 ),
     EdgePower : 200,
        DrawInfo : Voxelarium.ZVOXEL_DRAWINFO_SHADER | Voxelarium.ZVOXEL_DRAWINFO_DRAWFULLVOXELOPACITY
+};
 }
 );

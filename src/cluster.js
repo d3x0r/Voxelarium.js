@@ -22,6 +22,35 @@ Voxelarium.Cluster = function( x, y, z, props ) {
 
         voxelUnitSize : props && props.unitSize || 20,
 
+        // A cluster is a thing, not a region of the world: it has its own
+        // dimensions, its own unit scale, its own transform, and it can be
+        // picked (createTextCluster builds menu items this way, with mouseover
+        // and blur handlers on the cluster itself).
+        //
+        // `id` is what makes one PERSISTENT. It must be stable across sessions,
+        // because sectors are stored under it -- an id minted per run would
+        // write every session's edits to a fresh key and look exactly like
+        // nothing was ever saved. Clusters with no id are ephemeral and never
+        // touch the server: title-screen text, menu items, the name entry
+        // field. Those are the majority.
+        id : ( props && props.id ) || null,
+
+        // Whether unoccupied sectors of this cluster come from the world
+        // generator, or are simply empty.
+        //
+        // This is the difference between a "world" and a built thing, and it is
+        // a property of the cluster rather than a separate kind of object: a
+        // world is just a cluster whose extents are unbounded and whose empty
+        // space is generated. getSector() already creates sectors on demand at
+        // any coordinate, so unboundedness is the default behaviour -- what
+        // distinguishes a ship or an asteroid is that nothing fills the space
+        // you have not built in.
+        //
+        // Getting this wrong is not subtle: without it, hollowing out a ship
+        // would find asteroid rock inside it, because every unstored sector
+        // would be answered by the generator.
+        generated : !!( props && props.generated ),
+
         sectorHashSize_x : 8,
         sectorHashSize_y : 8,
         sectorHashSize_z : 8,
@@ -35,6 +64,8 @@ Voxelarium.Cluster = function( x, y, z, props ) {
 	THREE_solid : new THREE.Object3D(),
         rayCast(o,n){return rayCast(cluster,o,n); },
         zoneCast(o,n){return zoneCast(cluster,o,n); },
+        bounds(){return bounds(cluster); },
+        raySpan(o,n){return raySpan(cluster,o,n); },
         events_ : {}
 	, on(event,arg) {
 		if( "function" === typeof arg ) {
@@ -74,6 +105,34 @@ Voxelarium.Cluster = function( x, y, z, props ) {
 					near_sec.near_sectors[n ^ 1] = sector;
 				}
 			}
+
+			// Ask the server for this sector's contents, and do NOT wait for the
+			// answer. getSector() is synchronous and every caller expects a
+			// sector back immediately, so the sector is handed over empty and
+			// filled in when the reply lands -- loadSector sets the voxels and
+			// raises Flag_Render_Dirty, which is what makes the mesher redraw.
+			//
+			// Only persistent clusters load from the server. Without the id
+			// test, every ephemeral cluster would too -- a title screen built
+			// from createTextCluster would start requesting sectors for the
+			// word "Voxelarium", and storing any edit to it.
+			//
+			// Reached via Voxelarium.db rather than an import: cluster.js is
+			// imported by the db module's dependency graph, so importing it back
+			// here would be a cycle. It is also absent entirely in offline use,
+			// hence the optional chaining -- no world, no request, empty sector,
+			// exactly the behaviour before any of this existed.
+			if( !cluster.loggedSectorSource ) {
+				cluster.loggedSectorSource = true;
+				console.log( "[cluster] first sector: id=", JSON.stringify( cluster.id ),
+					"generated=", cluster.generated,
+					"| db=", !!Voxelarium.db,
+					"world=", !!Voxelarium.db?.world,
+					"loadSector=", typeof Voxelarium.db?.world?.loadSector );
+			}
+			if( cluster.id )
+				Voxelarium.db?.world?.loadSector?.( sector );
+
             return sector;
         }
         ,getSectorRef : function( is3dSpaceCoords, x, y, z ) {
@@ -203,32 +262,51 @@ function InitStatics( x,y,z)
 				}
 				//tables.tableX.forEach( (elem)=>{elem=0})
 				//console.log( "tableX init is ", tables.tableX)
+				// These are the pad: index 0 is "one before the sector" and index
+				// N+1 is "one past it", and the pair of tables says which of the
+				// 27 sectors to read and at what offset -- so a reader never has
+				// to test for a boundary. Blackvoxel's STable*/OfTable* (ZWorld.cpp
+				// around line 25) are the originals; they are literal arrays there
+				// because the sector size is a compile-time constant.
+				//
+				// FOUR AXES GOT CROSSED IN THE PORT, and every one of them is a
+				// no-op while x == y == z. That is why 32x32x32 is load-bearing for
+				// the cube mesher: these tables are the only thing standing between
+				// it and the neighbouring sectors, and they are only correct for a
+				// cube. The text clusters are 80 x 8 x 1.
+				//
+				//   tableZ's far edge was written at [y+1] and tableY's at [z+1]
+				//   ofTableY and ofTableZ wrote their far-edge entry at [x+1]
+				//   ofTableZ's stride was y*z
+				//
+				// The stride is the one to check against the original: OfTableZ
+				// there is n * ZVOXELBLOCSIZE_Y * ZVOXELBLOCSIZE_X, i.e. Y*X, which
+				// is what the y-fastest layout (y + x*NY + z*NY*NX) requires. z has
+				// nothing to do with its own stride.
+				// `n` used to be declared only by `for( var n = ... )` further
+				// down, and the assignments above it leaned on that hoisting.
+				let n;
+				const wrap = ( i, N ) => ( i === 0 ) ? ( N - 1 ) : ( i === ( N + 1 ) ) ? 0 : ( i - 1 );
+
 				tables.tableX[0] = 1;
 				tables.tableX[x + 1] = 2;
 				tables.tableZ[0] = 3;
-				tables.tableZ[y + 1] = 6;
+				tables.tableZ[z + 1] = 6;
 				tables.tableY[0] = 9;
-				tables.tableY[z + 1] = 18;
-                n = 0;
-                tables.ofTableX[n] = ( ( ( n == 0 ) ? ( x - 1 ) : ( n == ( x + 1 ) ) ? 0 : ( n - 1 ) ) * y );
-                tables.ofTableY[n] = ( ( ( n == 0 ) ? ( y - 1 ) : ( n == ( y + 1 ) ) ? 0 : ( n - 1 ) ) );
-                tables.ofTableZ[n] = ( ( ( n == 0 ) ? ( z - 1 ) : ( n == ( z + 1 ) ) ? 0 : ( n - 1 ) ) * y * z );
-                n = x+1;
-                tables.ofTableX[n] = ( ( ( n == 0 ) ? ( x - 1 ) : ( n == ( x + 1 ) ) ? 0 : ( n - 1 ) ) * y );
-                tables.ofTableY[n] = ( ( ( n == 0 ) ? ( y - 1 ) : ( n == ( y + 1 ) ) ? 0 : ( n - 1 ) ) );
-                tables.ofTableZ[n] = ( ( ( n == 0 ) ? ( z - 1 ) : ( n == ( z + 1 ) ) ? 0 : ( n - 1 ) ) * y * z );
-        for(  n = 1; n < x + 1; n++ ) {
-					tables.ofTableX[n] = ( ( ( n == 0 ) ? ( x - 1 ) : ( n == ( x + 1 ) ) ? 0 : ( n - 1 ) ) * y );
-                    tables.tableX[n] = 0;
-        }
-				for( var n = 1; n < y + 1; n++ ){
-					tables.ofTableY[n] = ( ( ( n == 0 ) ? ( y - 1 ) : ( n == ( y + 1 ) ) ? 0 : ( n - 1 ) ) );
-                    tables.tableY[n] = 0;
-        }
-				for(  n = 1; n < z + 1; n++ ) {
-					tables.ofTableZ[n] = ( ( ( n == 0 ) ? ( z - 1 ) : ( n == ( z + 1 ) ) ? 0 : ( n - 1 ) ) * y * z );
-          tables.tableZ[n] = 0;
-        }
+				tables.tableY[y + 1] = 18;
+
+				for( n = 0; n < x + 2; n++ ) {
+					tables.ofTableX[n] = wrap( n, x ) * y;
+					if( n > 0 && n < x + 1 ) tables.tableX[n] = 0;
+				}
+				for( n = 0; n < y + 2; n++ ) {
+					tables.ofTableY[n] = wrap( n, y );
+					if( n > 0 && n < y + 1 ) tables.tableY[n] = 0;
+				}
+				for( n = 0; n < z + 2; n++ ) {
+					tables.ofTableZ[n] = wrap( n, z ) * y * x;
+					if( n > 0 && n < z + 1 ) tables.tableZ[n] = 0;
+				}
 				SectorTables.push( tables );
 			}
             Object.defineProperties( tables
@@ -251,6 +329,70 @@ function InitStatics( x,y,z)
        return tables;
 }
 
+
+// The cluster's extent in VOXEL coordinates, over the sectors it actually has.
+// Null for a cluster with none.
+//
+// Sectors are created on demand, so for a world this grows as you travel and is
+// simply "everything loaded"; for the finite things -- a text cluster is
+// Cluster(text.length*8,8,1), one sector, exactly the size of the word -- it is
+// the whole object and will not change.
+function bounds( cluster )
+{
+	let lo = null, hi = null;
+	for( const sector of cluster.SectorList ) {
+		const p = sector.pos;
+		if( !p ) continue;
+		const x0 = p.x * cluster.sectorSizeX, x1 = x0 + cluster.sectorSizeX;
+		const y0 = p.y * cluster.sectorSizeY, y1 = y0 + cluster.sectorSizeY;
+		const z0 = p.z * cluster.sectorSizeZ, z1 = z0 + cluster.sectorSizeZ;
+		if( !lo ) {
+			lo = { x:x0, y:y0, z:z0 };
+			hi = { x:x1, y:y1, z:z1 };
+			continue;
+		}
+		if( x0 < lo.x ) lo.x = x0;  if( x1 > hi.x ) hi.x = x1;
+		if( y0 < lo.y ) lo.y = y0;  if( y1 > hi.y ) hi.y = y1;
+		if( z0 < lo.z ) lo.z = z0;  if( z1 > hi.z ) hi.z = z1;
+	}
+	return lo ? { lo, hi } : null;
+}
+
+// Where a ray enters and leaves the cluster's bounding volume, as distances
+// along `forward` (which is expected normalized, so they are distances in world
+// units). `o` is the origin in the cluster's own space -- the caller has already
+// subtracted the cluster's position, exactly as it does for rayCast. Null if the
+// ray misses, or if the whole box is behind the origin.
+//
+// A slab test, and deliberately not a voxel walk: it answers "is the pointer on
+// this object at all, and how far away is it", which is what picking between
+// clusters needs and what rayCast cannot cheaply say. See the long note in
+// three.js/gameMouse.js for why starting the walk here rather than at the
+// camera matters.
+function raySpan( cluster, o, forward )
+{
+	const b = bounds( cluster );
+	if( !b ) return null;
+	const u = cluster.voxelUnitSize;
+	let tEnter = -Infinity, tExit = Infinity;
+	for( const ax of [ "x", "y", "z" ] ) {
+		const lo = b.lo[ ax ] * u, hi = b.hi[ ax ] * u;
+		const d = forward[ ax ];
+		if( Math.abs( d ) < 1e-12 ) {
+			// Parallel to this pair of planes: either inside them forever or
+			// outside them forever.
+			if( o[ ax ] < lo || o[ ax ] > hi ) return null;
+			continue;
+		}
+		let near = ( lo - o[ ax ] ) / d, far = ( hi - o[ ax ] ) / d;
+		if( near > far ) { const swap = near; near = far; far = swap; }
+		if( near > tEnter ) tEnter = near;
+		if( far < tExit ) tExit = far;
+		if( tEnter > tExit ) return null;
+	}
+	if( tExit < 0 ) return null;
+	return { tEnter, tExit };
+}
 
 function  rayCast(cluster, o, forward )
 {
@@ -433,7 +575,8 @@ function  rayCast(cluster, o, forward )
         if( ( ref = cluster.getVoxelRef( false, NewCube_x, NewCube_y, NewCube_z) )
              && ref.sector 
              && ref.voxelType
-            && !ref.voxelType.properties.Is_PlayerCanPassThrough)
+            && !ref.voxelType.properties.Is_PlayerCanPassThrough
+            && !( ref.mass < 0 ))
         {
             //console.log( `x check ${NewCube_x}  ${NewCube_y}  ${NewCube_z}    ${ActualCube_x} ${ActualCube_y} ${ActualCube_z}  ${MinW}  ${Collision_h.w}`)
             Out = { PredPointedVoxel : new THREE.Vector3( ActualCube_x, ActualCube_y, ActualCube_z ),
@@ -463,7 +606,8 @@ function  rayCast(cluster, o, forward )
         if( ( ref = cluster.getVoxelRef( false, NewCube_x, NewCube_y, NewCube_z) )
 			       && ref.sector 
              && ref.voxelType
-             && !ref.voxelType.properties.Is_PlayerCanPassThrough)        {
+             && !ref.voxelType.properties.Is_PlayerCanPassThrough
+            && !( ref.mass < 0 ))        {
             //console.log( `z check ${NewCube_x}  ${NewCube_y}  ${NewCube_z}  ${MinW}  ${Collision_s.w} `)
           Out = { PredPointedVoxel : new THREE.Vector3( ActualCube_x, ActualCube_y, ActualCube_z ),
                   PointedVoxel : new THREE.Vector3( NewCube_x, NewCube_y, NewCube_z ),
@@ -491,7 +635,8 @@ function  rayCast(cluster, o, forward )
         if( ( ref = cluster.getVoxelRef( false, NewCube_x, NewCube_y, NewCube_z) ) 
             && ref.sector 
             && ref.voxelType 
-            && !ref.voxelType.properties.Is_PlayerCanPassThrough )
+            && !ref.voxelType.properties.Is_PlayerCanPassThrough
+            && !( ref.mass < 0 ) )
         {
             //console.log( `y check ${NewCube_x}  ${NewCube_y}  ${NewCube_z}  ${MinW}  ${Collision_v.w} `)
           Out = { PredPointedVoxel : new THREE.Vector3( ActualCube_x, ActualCube_y, ActualCube_z ),

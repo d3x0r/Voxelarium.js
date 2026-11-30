@@ -1,6 +1,11 @@
 
 //var Gun = require( "gun" );
 
+// The only import in the file -- everything else here reaches for `Voxelarium`
+// as a global, which is how old this module is. Nothing imports it at all, so
+// this is kept in step with the wire format rather than maintained.
+import {packVoxelTypes, unpackVoxelType, attachWireTexture} from "./voxelWire.js"
+
 var db = {};
 Voxelarium.db = db;
 
@@ -123,50 +128,36 @@ function setupEvents( cb ) {
     loadWorld( cb );
 }
 
+// Adopt the voxel types the stored world carries. This is the ONE copy of this
+// function that is still reached (from loadWorld below) -- and this whole module
+// is imported by nothing, so "reached" is relative.
 function loadVoxels(cb, val){
-  var count = val.voxelTypeCount;
- console.log( "have " , count )
+  // Counted, not scanned: `val.voxelTypeCount` describes the stored set, while
+  // what has to be waited for is the textures still decoding. The old version
+  // mixed the two -- it decremented the count twice on the textured path and
+  // once more after the walk -- so cb() fired partway through the load.
+  let pending = 1;                       // the walk itself; released at the end
+  const done = () => { if( !--pending ) cb(); };
 
   db.world.voxelInfo.path( "voxelTypes" ).map().on( (data,field)=>{
-	console.log( "map in voxelTypes" );
-      var t = Voxelarium.Voxels.types[Number(field)];
-      if( t ) return;
-      //console.log( "reloading ", field, data.ID)
-      t = Voxelarium.Voxels.types[data.ID] = eval( data.code );
-
-      if( data.texture ) {
-	console.log( "add count:", count );
-        count++;
-        ( t.image = new Image() ).src = (t.textureData = data.texture);
-
-          t.image.onload = ()=> {
-             //console.log( "Wait until load to setup coords")
-             t.textureCoords = Voxelarium.TextureAtlas.add( t.image )
-             //console.log( "pending ", count );
-		console.log( "count:", count );
-             if( !--count ) { console.log( "ZERO!" ); cb(); }
-          }
-
-      }else {
-	count--;
-	}	
-	console.log( "count:", count );
-      if( !--count ) cb();
+      if( Voxelarium.Voxels.types[Number(field)] ) return;   // already have it locally
+      const t = unpackVoxelType( data );
+      if( !t ) return;
+      pending++;
+      attachWireTexture( t, done );      // always calls back exactly once
   });
+  done();
 }
 
 
 function initialVoxelTypeLoad(branch,cb) {
     console.log( "Loading initial voxels...")
     Voxelarium.Voxels.load( ()=>{
-        var voxelTypes = {};
-        var n = 0;
-        Voxelarium.Voxels.types.forEach( (type)=>{
-            if( !type.ID ) return;
-            n++;
-            voxelTypes[ type.ID ] = { ID:type.ID, code: type.codeData, texture : type.textureData};
-        });
-        branch.put( { voxelTypes : voxelTypes, voxelTypeCount : n } );
+        // Declarative: id, title, attributes, texture. See src/voxelWire.js --
+        // and note this had to change regardless of taste, because the loader
+        // imports the type files as modules instead of fetching their text, so
+        // `codeData` is always null now.
+        branch.put( packVoxelTypes( Voxelarium.Voxels.types ) );
         cb();
     });
 }

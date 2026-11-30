@@ -1,11 +1,11 @@
 /**
  * @author alteredq / http://alteredqualia.com/
  */
-
-import {
+import THREE from "../../three.loader.js";
+const {
 	ShaderMaterial,
 	UniformsUtils
-} from "../build/three.module.js";
+} = THREE;
 import { Pass } from "./Pass.js";
 import { CopyShader } from "./shaders/CopyShader.js";
 

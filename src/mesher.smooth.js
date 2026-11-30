@@ -852,7 +852,7 @@ if("undefined" != typeof exports) {
 
 
 "use strict";
-import * as THREE from "../three.js/build/three.module.js"
+import THREE from "../three.loader.js"
 
 import {voxels} from  "./voxels.js"
 

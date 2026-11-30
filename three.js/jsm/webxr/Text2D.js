@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import THREE from "../three.loader.js"
 
 function createText( message, height ) {
 

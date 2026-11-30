@@ -1,294 +1,194 @@
-import  "./three.js/three.min.js"
+import THREE from "../three.loader.js";
+// if this isn't used, leave it around, might want to switch later....
+import { MeshBasicNodeMaterial, MeshStandardNodeMaterial } from "three/webgpu";
+// if this isn't used, leave it around, might want to switch later....
+import { MeshPhongNodeMaterial } from "three/webgpu";
+import {
+    attribute, vec3, vec4, float,
+    mod, abs, pow, max, min, select, texture, uv,
+    uniform,
+} from "three/tsl";
+import { Voxelarium } from "./Voxelarium.core.js";
 
-THREE.GridGeometryMaterial = GeometryMaterial;
-function GeometryMaterial() {
-    return new THREE.ShaderMaterial( {
-    defines : {
-        PHONG:true,
-    },
-	uniforms: THREE.UniformsUtils.merge( [
+// Phong-ish voxel material:
+//   - modulous edge highlight (2D basic-mesher or 3D simplex via auto-switch)
+//   - face / edge color blending
+//   - TextureAtlas sampling (when in_Flags.x set)
+//   - edge_only mode for the glow-pass scene
+// Lorentz/aberration vertex transform still lives in
+// Voxelarium-Editor-dual-view.js.
 
-        THREE.UniformsLib[ "ambient" ],
-        THREE.UniformsLib[ "lights" ],
-        {
-            edge_only : { type: "f", value : 0 },
-            //map : { type : "t", value : null },
-            specular : {value : [0.2,0.2,0.2]},
-            emissive : {value: new THREE.Color(0,0,0 )},
-            diffuse : {value: new THREE.Color(0xa0a0a0 )},
-            shininess : {value: 30},
-            ambientLightColor : {value:new THREE.Color(0x303030)}
+// Reusable 1×1 placeholder so texture() has a real THREE.Texture at material
+// construction time, before TextureAtlas.init() has run. Atlas swap is done
+// later via `material.uniforms.map.value = atlasTexture`.
+const PLACEHOLDER_TEX = ( () => {
+    const data = new Uint8Array( [ 255, 0, 255, 255 ] );      // magenta = "not bound yet"
+    const t = new THREE.DataTexture( data, 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType );
+    t.needsUpdate = true;
+    return t;
+} )();
+
+Voxelarium.GeometryShader = function ( options = {} ) {
+    const m = options.unlit
+        ? new MeshBasicNodeMaterial( { side: THREE.FrontSide } )
+        : new MeshStandardNodeMaterial( {
+            side: THREE.FrontSide,
+            roughness: 0.7,
+            metalness: 0.0,
+        } );
+
+    const inColor     = attribute( "in_Color" );      // vec4 unorm: edge color
+    const inFaceColor = attribute( "in_FaceColor" );  // vec4 unorm: face center color
+    const inModulous  = attribute( "in_Modulous" );   // vec3 float: per-vertex UV in grid
+    const inPow       = attribute( "in_Pow" );        // float: edge-falloff exponent
+    const inFlags     = attribute( "in_Flags" );      // vec4 unorm: [useTex, flat, decal, _]
+
+    const edgeOnly  = uniform( 0 );                                       // toggled per-frame for glow pass
+    let atlasTexture = PLACEHOLDER_TEX;
+    const atlasNode = texture( atlasTexture, uv() );
+
+    // --- modulous edge math (2D — basic mesher only for now) ----------------
+    // When smooth mesher comes back online, re-add a `simplex` attribute and
+    // restore the hasSimplex selector for 3D modulous. WebGPU's 8-buffer cap
+    // means something else has to drop in trade — natural candidate is
+    // packing in_Pow into a spare byte of in_Flags.
+    const half = float( 0.5 ), one = float( 1 ), four = float( 4 ), qtr = float( 0.25 );
+
+    const ma = mod( inModulous.x.add( half ), one ).sub( half );
+    const mb = mod( inModulous.y.add( half ), one ).sub( half );
+
+    const ea = pow( abs( qtr.sub( ma.mul( ma ) ).mul( four ) ), inPow );
+    const eb = pow( abs( qtr.sub( mb.mul( mb ) ).mul( four ) ), inPow );
+
+    const sum = ea.add( eb );
+    const g   = min( one, sum );                                          // 0 face-center → 1 edge
+    const h   = max( sum.sub( one ), float( 0 ) ).div( float( 3 ) );
+
+    // white tint matches the brightest channel of the edge color.
+    const maxC  = max( max( inColor.x, inColor.y ), inColor.z );
+    const white = vec3( maxC );
+
+    // diffuse =   faceColor.a * (1-g) * faceColor.rgb
+    //         + h * (white - faceColor.rgb)
+    //         + g * inColor.rgb
+    const oneG  = one.sub( g );
+    const term1 = inFaceColor.w.mul( oneG ).mul( inFaceColor.xyz );
+    const term2 = h.mul( white.sub( inFaceColor.xyz ) );
+    const term3 = g.mul( inColor.xyz );
+    const modulousRGB   = term1.add( term2 ).add( term3 );
+    const modulousAlpha = oneG.mul( inFaceColor.w ).add( g.mul( inColor.w ) );
+
+    // --- flag branch (texture > flat-test > modulous) -----------------------
+    const useTex = inFlags.x.greaterThan( half );
+    const isFlat = inFlags.y.greaterThan( half );
+    // const useDecal = inFlags.z.greaterThan( half );   // TODO decal layering
+
+    const flatRGB = vec3( 1, 0, 1 );
+
+    // --- edge_only override (glow pass) -------------------------------------
+    const edgeOnlyMode = edgeOnly.greaterThan( half );
+    const edgeOnlyRGB  = g.mul( inColor.xyz );
+    const edgeOnlyA    = g.mul( inColor.w );
+
+    // Run with VOX_DEBUG_FLAGS=1 to paint the in_Flags attribute directly
+    // instead of shading: RED = useTex, GREEN = flat, BLUE = decal, BLACK =
+    // none of them. Unlit and fully opaque, so nothing downstream can tint it.
+    // The world and the inventory are usually on screen together, so one frame
+    // says whether both are taking the textured path or only one is.
+    const DEBUG_SHOW_FLAGS = globalThis.process?.env?.VOX_DEBUG_FLAGS === "1";
+
+    function applyMaterialNodes() {
+        if( DEBUG_SHOW_FLAGS ) {
+            m.colorNode   = vec3( inFlags.x, inFlags.y, inFlags.z );
+            m.opacityNode = one;
+            return;
         }
-    ] ),
-    // lights:true,  (soon!)
-    transparent : true,
-    lights: true,
-     blending: THREE.NormalBlending,
-	vertexShader: `
+        // .rgb, no swizzle.
+        //
+        // This used to read .bgr: a sack.Image surface stored pixels in native
+        // order, which on Windows is BGRA, while the DataTexture wrapping it is
+        // declared RGBAFormat (three has no BGRA data format), so red and blue
+        // arrived transposed. That compensation was correct only on Windows --
+        // an _OPENGL_DRIVER build decoded RGB and this swizzle inverted it.
+        //
+        // sack-gui now sets bGLColorMode to GL mode before every image load, so
+        // the decoders produce RGB on every platform and there is nothing left
+        // to compensate for. Alpha was never affected: it is index 3 either way.
+        const branchRGB = select( useTex, atlasNode.rgb, select( isFlat, flatRGB, modulousRGB ) );
+        const branchA   = select( useTex, atlasNode.a,   select( isFlat, one,     modulousAlpha ) );
 
-// expected 'position' as an attribute.
-// expected 'normal' as an attribute.
-
-    #include <common>
-    #include <uv_pars_vertex>
-<<<<<<< Updated upstream
-    //#include <uv2_pars_vertex>
-    //#include <envmap_pars_vertex>
-=======
-    #include <uv2_pars_vertex>
-    #include <displacementmap_pars_vertex>
-    #include <envmap_pars_vertex>
->>>>>>> Stashed changes
-    #include <color_pars_vertex>
-    #include <morphtarget_pars_vertex>
-    #include <skinning_pars_vertex>
-    #include <shadowmap_pars_vertex>
-    #include <logdepthbuf_pars_vertex>
-    #include <clipping_planes_pars_vertex>
-
-    attribute  vec4 in_Color;
-    attribute  vec4 in_FaceColor;
-    attribute  float in_Pow;
-
-    attribute  float in_use_texture;
-    attribute  float in_flat_color;
-    attribute  float in_decal_texture;
-
-    attribute  vec3 in_Modulous;
-
-    varying vec3 vNormal;
-    varying vec3 vViewPosition;
-
-    varying vec4 ex_Color;
-    varying vec2 ex_texCoord;
-    varying float ex_Dot;
-    varying  float ex_Pow;
-    varying float vDepth;
-    varying float ex_use_texture;
-    varying float ex_flat_color;
-    varying float ex_decal_texture;
-    varying vec4 ex_FaceColor;
-    varying vec3 zzNormal;
-    #define EPSILON 1e-6
-
-    varying  vec3 ex_Modulous;
-
-    void main() {
-
-    	#include <uv_vertex>
-    	//#include <uv2_vertex>
-    	#include <color_vertex>
-
-
-    	#include <beginnormal_vertex>
-    	#include <morphnormal_vertex>
-    	#include <skinbase_vertex>
-        #include <skinnormal_vertex>
-
-        // this sets transformedNormal, transformdTrangent// uses a normal matrix
-    	#include <defaultnormal_vertex>
-
-        vNormal = normalize( transformedNormal );
-
-        // sets transformed from 'position'
-    	#include <begin_vertex>
-    	#include <morphtarget_vertex>
-        #include <skinning_vertex>
-        #include <displacementmap_vertex>
-        #include <project_vertex>
-    	#include <logdepthbuf_vertex>
-    	#include <clipping_planes_vertex>
-
-        vViewPosition = -mvPosition.xyz;
-
-    	#include <worldpos_vertex>
-<<<<<<< Updated upstream
-    	#include <clipping_planes_vertex>
-    	//#include <envmap_vertex>
-=======
-    	#include <envmap_vertex>
->>>>>>> Stashed changes
-
-        {
-                ex_texCoord = uv;
-                ex_Color = in_Color;
-                ex_FaceColor = in_FaceColor;
-
-                ex_Pow = in_Pow;
-
-                ex_use_texture = in_use_texture;
-                ex_flat_color = in_flat_color;
-                ex_Modulous = in_Modulous*3.0;
-        }
-        zzNormal = normalize(normal);
+        m.colorNode   = select( edgeOnlyMode, edgeOnlyRGB, branchRGB );
+        m.opacityNode = select( edgeOnlyMode, edgeOnlyA,   branchA   );
     }
-    `,
-fragmentShader:`
-    uniform vec3 diffuse;
-    uniform vec3 emissive;
-    uniform vec3 specular;
-    uniform float shininess;
-    uniform float opacity;
-    varying vec3 zzNormal;
 
-//#define NUM_DIR_LIGHTS 3
-    #ifndef FLAT_SHADED
+    applyMaterialNodes();
 
-        // supplied by bsdfs/phong_lighting
-    	//varying vec3 vNormal;
+    // Opaque by default, and transparent only on request.
+    //
+    // A transparent material goes into three's transparent render list, which
+    // is sorted back-to-front by object centroid and still depth-writes. Sector
+    // meshes are big axis-aligned boxes, so as the camera moves the centroid
+    // ordering between neighbours flips across a world axis -- and a wrongly
+    // ordered sector occludes its neighbour. That shows up as a hard edge that
+    // follows your position, ignores which way you are facing, and lies along a
+    // world axis. It is the same artifact the -dual-view transparency toggle
+    // produces, for the same reason.
+    //
+    // The solid pass has nothing to blend anyway: the atlas tiles measure alpha
+    // 255 across every pixel, so opacity is 1 wherever useTex is set.
+    //
+    // The real transparent layer (water, glass) wants its own material built
+    // with { transparent: true }, plus depthWrite false and a renderOrder after
+    // the solids -- it cannot share this instance, because the opaque pass
+    // needs those depth writes.
+    m.transparent = !!options.transparent;
 
-    #endif
-    #define USE_MAP
-
-    #include <common>
-    #include <packing>
-    #include <color_pars_fragment>
-<<<<<<< Updated upstream
-    //#include <uv2_pars_fragment>
-=======
-    #include <uv_pars_fragment>
-    #include <uv2_pars_fragment>
->>>>>>> Stashed changes
-    #include <map_pars_fragment>
-    #include <alphamap_pars_fragment>
-    #include <aomap_pars_fragment>
-    //#include <envmap_pars_fragment>
-    #include <fog_pars_fragment>
-    #include <specularmap_pars_fragment>
-    #include <logdepthbuf_pars_fragment>
-    #include <clipping_planes_pars_fragment>
-    
-    #include <bsdfs>
-    #include <lights_pars_begin>
-    #include <lights_phong_pars_fragment>
-
-    varying vec2 ex_texCoord;
-    varying vec4 ex_Color;
-
-    varying float ex_Pow;
-    varying float ex_use_texture;
-    varying float ex_flat_color;
-    varying vec3 ex_Modulous;
-    varying vec4 ex_FaceColor;
-    //uniform sampler2D tex;
-    uniform float edge_only;
-    
-    uniform float logDepthBufFC;
-    varying float vFragDepth;
-
-    void main() {
-        vec2 vUv;
-
-        #include <clipping_planes_fragment>
-
-    	vec4 diffuseColor = vec4( diffuse, opacity );
-
-    	#include <logdepthbuf_fragment>
-    	#include <map_fragment>
-    	#include <color_fragment>
-    	#include <alphamap_fragment>
-    	#include <alphatest_fragment>
-    	#include <specularmap_fragment>
-        #include <normal_fragment_begin>
-        #include <normal_fragment_maps>
-        #include <emissivemap_fragment>
-    
-        //if(2.0 > 1.0)
-        {
-                if( ex_use_texture > 0.5 )
-                {
-                    if( edge_only > 0.5 )
-                        diffuseColor = vec4(1.0);
-                    //else
-                    //    diffuseColor = vec4( texture2D( map, ex_texCoord ).rgb, 1.0 );
-                      //  diffuseColor = vec4( ex_texCoord, texture2D( map, ex_texCoord ).r, 1.0 );
-                    //diffuseColor =vec4(ex_texCoord.x,ex_texCoord.y,0,1);// ex_Color;
-                }
-                else if( ex_flat_color > 0.5 )
-                {
-                    diffuseColor =vec4(1,0,1,1);// ex_Color;
-                }
-                else
-                {
-                    float a = mod(ex_Modulous.x +0.5, 1.0 )-0.5;
-                    float b = mod(ex_Modulous.y +0.5, 1.0 )-0.5;
-                    float c = mod(ex_Modulous.z +0.5, 1.0 )-0.5;
-
-                    float g;
-                    float h;
-                    vec3 white;
-                    a = 4.0*(0.25-a*a);
-                    b = 4.0*(0.25-b*b);
-                    c = 4.0*(0.25-c*c);
-                    a = pow( abs(a), ex_Pow );
-                    b = pow( abs(b), ex_Pow );
-                    c = pow( abs(c), ex_Pow );
-
-                 //g = pow( ( max(a,b)),in_Pow);
-                    //h = pow( ( a*b),in_Pow/4);
-                    g = min(1.0,c+b+a);
-                    h = max((c+b+a)-1.5,0.0)/3.0;
-                    white = vec3(1.0,1.0,1.0) * max(ex_Color.r,max(ex_Color.g,ex_Color.b));
-                    //	diffuseColor = vec4( h * white + (g * ex_Color.rgb), ex_Color.a ) ;
-                    //  diffuseColor = vec4( g * ex_Color.rgb, ex_Color.a ) ;
-                    if( edge_only > 0.5 )
-                         diffuseColor = vec4( h* ( white - ex_FaceColor.rgb )+ (g* ex_Color.rgb), (g * ex_Color.a) ) ;
-                    else
-                         diffuseColor = vec4( ex_FaceColor.a*(1.0-g)*ex_FaceColor.rgb + h* ( white - ex_FaceColor.rgb ) + (g* ex_Color.rgb), (1.0-g)*ex_FaceColor.a + (g * ex_Color.a) ) ;
-                    //diffuseColor = vec4( (1.0-g)*ex_FaceColor.rgb + h* ( white - ex_FaceColor.rgb )+ (g* ex_Color.rgb), (1.0-g)*ex_FaceColor.a + (g * ex_Color.a) ) ;
-                    //diffuseColor = vec4(g,h,1,1);
-                    //diffuseColor = ex_Color;
-                    //gl_FragColor =vec4( a,b,c, ex_Color.a ) ;
-                }
-            }
-
-
-      	ReflectedLight reflectedLight = ReflectedLight( vec3( 0.0 ), vec3( 0.0 ), vec3( 0.0 ), vec3( 0.0 ) );
-        vec3 totalEmissiveRadiance = emissive;
-
-        // accumulation
-        #include <lights_phong_fragment>
-        #include <lights_fragment_begin>
-        #include <lights_fragment_maps>
-        #include <lights_fragment_end>
-    
-    	#include <aomap_fragment>
-
-<<<<<<< Updated upstream
-    	vec3 outgoingLight = reflectedLight.indirectDiffuse;
-
-    	//#include <envmap_fragment>
-=======
-        vec3 outgoingLight = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + reflectedLight.directSpecular + reflectedLight.indirectSpecular + totalEmissiveRadiance;
-        
-    	#include <envmap_fragment>
->>>>>>> Stashed changes
-
-        gl_FragColor = vec4( outgoingLight, diffuseColor.a );
-        //vec3 yyNormal = vec3( (zzNormal.x+1.0)/2.0, (zzNormal.y+1.0)/2.0,(zzNormal.z+1.0)/2.0);
-        //yyNormal += 0.5;
-        //gl_FragColor = vec4( yyNormal, diffuseColor.a );
-
-    	#include <tonemapping_fragment>
-    	#include <encodings_fragment>
-    	#include <fog_fragment>
-    	#include <premultiplied_alpha_fragment>
-    	#include <dithering_fragment>
-
+    function setAtlasTexture( value ) {
+        // Binding null silently pins the 1x1 magenta placeholder, and nothing
+        // ever retries -- so a transient "atlas not built yet" becomes a
+        // permanent untextured scene. Say so rather than swallowing it.
+        if( !value )
+            console.warn( "[material] setAtlasTexture(null/undefined) - keeping PLACEHOLDER."
+                + " TextureAtlas.init() has probably not run yet." );
+        else
+            console.log( "[material] atlas bound:", value.image?.width + "x" + value.image?.height,
+                value.isDataTexture ? "DataTexture" : value.type );
+        atlasTexture = value || PLACEHOLDER_TEX;
+        atlasNode.value = atlasTexture;
+        m.userData.atlasNode = atlasNode;
+        applyMaterialNodes();
+        m.needsUpdate = true;
     }
-    `
-} );
 
-/*
-#if !MORE_ROUNDED
-              g = sqrt((a*a+b*b+c*c)/3);
-              h = pow(g,200.0) * 0.5;  // up to 600 even works...
-              g = pow( ( max(a,b,c)),400);
-              h = (g+h);
-              gl_FragColor = vec4( h * in_Color.rgb, in_Color.a ) ;
-#else
-*/
+    const mapUniform = {};
+    Object.defineProperty( mapUniform, "value", {
+        get() {
+            return atlasTexture;
+        },
+        set( value ) {
+            setAtlasTexture( value );
+        },
+    } );
 
-}
-export {GeometryMaterial}
+    Object.defineProperty( m, "map", {
+        configurable: true,
+        get() {
+            return atlasTexture;
+        },
+        set( value ) {
+            setAtlasTexture( value );
+        },
+    } );
 
+    // External handles for runtime mutation. Callers do:
+    //   material.uniforms.edge_only.value = 1;            // toggle glow pass
+    //   material.uniforms.map.value = atlasTexture;       // bind real atlas
+    m.userData.edgeOnly = edgeOnly;
+    m.userData.atlasNode = atlasNode;
+    m.uniforms = {
+        edge_only: edgeOnly,
+        map:       mapUniform,
+    };
+
+    return m;
+};

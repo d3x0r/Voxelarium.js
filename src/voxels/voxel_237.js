@@ -1,4 +1,8 @@
-Voxelarium.Voxels.add( "Medium Ground Foliage", {
+Voxelarium.Voxels.add( class MediumGroundFoliage extends Voxelarium.VoxelType {
+static id = 237;
+static title = "Medium Ground Foliage";
+static properties = {
+rigid : false,
 Draw_TransparentRendering:1,
 Draw_FullVoxelOpacity:0,
 MiningHardness : 2000,
@@ -7,5 +11,6 @@ BvProp_Active:1,
 BvProp_PlayerCanPassThrough:1,
 FrictionCoef:20.0,
 Documentation_PageNum : 1286,
+};
 }
 )

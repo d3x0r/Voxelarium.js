@@ -1,0 +1,10 @@
+{
+	"name": "@voxelarium/worldgen",
+	"version": "0.1.0",
+	"type": "module",
+	"description": "Stateless voxel world generation service. Worlds are descriptors (seed, generator, version); sectors are a pure function of position, so nothing here is persisted but the descriptors.",
+	"main": "server/server.mjs",
+	"scripts": {
+		"start": "node --import sack.vfs/import server/server.mjs"
+	}
+}

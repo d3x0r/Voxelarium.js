@@ -1,4 +1,4 @@
-import * as THREE from "../three.js/build/three.module.js"
+import THREE from "../three.loader.js"
 import {consts,Vector4Pool,Vector3Pool} from "../three.js/personalFill.js"
 import {db} from "./Voxelarium-local.db.js"
 

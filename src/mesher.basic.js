@@ -1,6 +1,27 @@
 "use strict";
-import * as THREE from "../three.js/build/three.module.js"
+import THREE from "../three.loader.js"
+// Side-effect import: personalFill publishes the direction constants onto THREE
+// that the geometrybuffer helpers read at call time. The normals table below
+// deliberately does not use them -- see the note there.
+import "../three.js/personalFill.js"
 import  "./constants.js"
+import { isCubeType, layerOfType } from "./meshLayers.js"
+
+// True when `voxel` is solid AND belongs to the other mesher.
+//
+// Face culling asks "is the neighbour opaque?", which was the whole question
+// while one mesher drew everything. With two, opacity is not enough: the
+// neighbour has to be opaque IN THE SAME MESH. A copper bar against rock had
+// its side culled because rock is opaque -- but rock is now drawn by the
+// isosurface, whose surface pulls back from the cube face, so nothing covered
+// the hole and you could see straight through the bar from one side.
+//
+// Void answers null here (it is in neither layer), so an exposed face is left
+// to the ordinary opacity test.
+function otherMeshLayer( here, voxel ) {
+	const layer = voxel && layerOfType( voxel );
+	return !!layer && layer !== here;
+}
 
 
 Voxelarium.BasicMesher = function(  ) {
@@ -307,6 +328,21 @@ Voxelarium.BasicMesher = function(  ) {
 							info |= ( ( SubTable[BlocMatrix[1][5].properties.DrawInfo & Voxelarium.ZVOXEL_DRAWINFO_CULLINGBITS] ) & Voxelarium.FACEDRAW_Operations.RIGHT );
 							info |= ( ( SubTable[BlocMatrix[0][4].properties.DrawInfo & Voxelarium.ZVOXEL_DRAWINFO_CULLINGBITS] ) & Voxelarium.FACEDRAW_Operations.BELOW );
 							info |= ( ( SubTable[BlocMatrix[2][4].properties.DrawInfo & Voxelarium.ZVOXEL_DRAWINFO_CULLINGBITS] ) & Voxelarium.FACEDRAW_Operations.ABOVE );
+
+							// Put back every face the table culled against the
+							// OTHER mesher's voxels -- see otherMeshLayer(). Only
+							// adds faces, and only where two layers meet, so for a
+							// run of same-layer voxels it changes nothing.
+							const here = layerOfType( BlocMatrix[1][4] );
+							if( here ) {
+								const FD = Voxelarium.FACEDRAW_Operations;
+								if( otherMeshLayer( here, BlocMatrix[1][1] ) ) info |= FD.BEHIND;
+								if( otherMeshLayer( here, BlocMatrix[1][7] ) ) info |= FD.AHEAD;
+								if( otherMeshLayer( here, BlocMatrix[1][3] ) ) info |= FD.LEFT;
+								if( otherMeshLayer( here, BlocMatrix[1][5] ) ) info |= FD.RIGHT;
+								if( otherMeshLayer( here, BlocMatrix[0][4] ) ) info |= FD.BELOW;
+								if( otherMeshLayer( here, BlocMatrix[2][4] ) ) info |= FD.ABOVE;
+							}
 						}
 
 						// Write face culling info to face culling table
@@ -621,6 +657,22 @@ Voxelarium.BasicMesher = function(  ) {
 								if( voxel && info != Voxelarium.FACEDRAW_Operations.NONE )
 								{
                                     if( voxel.properties.DrawInfo === Voxelarium.ZVOXEL_DRAWINFO_VOID )
+                                        Draw = false;
+                                    // Terrain belongs to the isosurface pass; drawing it
+                                    // here too would put cubes inside the smooth surface.
+                                    // The voxel TYPE decides -- see src/meshLayers.js.
+                                    //
+                                    // Unless this cluster is the only mesh there is.
+                                    // The text clusters are voxel LETTERS, built out of
+                                    // whatever type the caller picked -- BlackRockType,
+                                    // which is a smooth type -- and nothing ever runs an
+                                    // isosurface over them. Handing them to the other
+                                    // pass means handing them to no pass: the front page
+                                    // drew four meshes of zero vertices.
+                                    // `allCubes` is the same answer for a whole WORLD:
+                                    // the dual-view page has no isosurface pass at all,
+                                    // so it draws every type as a cube.
+                                    else if( !cluster.uiCluster && !cluster.allCubes && !isCubeType( voxel ) )
                                         Draw = false;
 									else if( voxel.properties.Draw_TransparentRendering )
 										{ Draw = false; sector.Flag_Void_Transparent = false; }
@@ -1793,13 +1845,42 @@ Voxelarium.BasicMesher = function(  ) {
     return mesher;
 }
 
-const normals = [ THREE.Vector3Zero
-        , THREE.Vector3Left
-        , THREE.Vector3Right
-        , THREE.Vector3Ahead
-        , THREE.Vector3Behind
-        , THREE.Vector3Above
-        , THREE.Vector3Below ];
+// Outward face normals, indexed by Voxelarium.RelativeVoxelOrds:
+// INCENTER 0, LEFT 1, RIGHT 2, AHEAD/INFRONT 3, BEHIND 4, ABOVE 5, BELOW 6.
+//
+// Written as literal vectors, NOT as consts.Vector3Left and friends, because
+// two separate sign conventions collide here and naming them invites the exact
+// bug this replaces:
+//
+//   1. RelativeVoxelOrds names the direction you would STEP to reach the
+//      neighbouring voxel, which is the opposite of the face's outward normal.
+//   2. consts.Vector3Left is (1,0,0) and Vector3Right is (-1,0,0) -- inverted
+//      from three's usual sense to begin with.
+//
+// Those two cancel on the vertical axis and compound on the other four, so
+// ABOVE/BELOW came out right while all four sides came out inverted -- "the top
+// works but the sides don't".
+//
+// Each entry below is derived from the quad the mesher actually emits, with
+// corners P0..P3 at y and P4..P7 at y+voxelSize (so Y is up, not Z):
+//
+//   LEFT   P3,P7,P0,P4  all at x                -> -X
+//   RIGHT  P1,P5,P2,P6  all at x + voxelSize    -> +X
+//   AHEAD  P2,P6,P3,P7  all at z + voxelSize    -> +Z
+//   BEHIND P0,P4,P1,P5  all at z                -> -Z
+//   ABOVE  P4,P7,P5,P6  all at y + voxelSize    -> +Y
+//   BELOW  P3,P0,P2,P1  all at y                -> -Y
+//
+// If the quad corner lists in this file ever change, re-derive from them rather
+// than trusting these.
+const normals = [ new THREE.Vector3(  0,  0,  0 )   // INCENTER
+        , new THREE.Vector3( -1,  0,  0 )           // LEFT   face at x
+        , new THREE.Vector3(  1,  0,  0 )           // RIGHT  face at x+size
+        , new THREE.Vector3(  0,  0,  1 )           // AHEAD  face at z+size
+        , new THREE.Vector3(  0,  0, -1 )           // BEHIND face at z
+        , new THREE.Vector3(  0,  1,  0 )           // ABOVE  face at y+size
+        , new THREE.Vector3(  0, -1,  0 ) ];        // BELOW  face at y
+normals.forEach( Object.freeze );
 
 
 Voxelarium.OrderedFaces = [

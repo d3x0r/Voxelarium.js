@@ -1,4 +1,8 @@
-Voxelarium.Voxels.add( "Green acid", {
+Voxelarium.Voxels.add( class GreenAcid extends Voxelarium.VoxelType {
+static id = 86;
+static title = "Green acid";
+static properties = {
+rigid : true,
 Draw_TransparentRendering:1,
 Draw_FullVoxelOpacity:0,
 MiningHardness : 2000,
@@ -13,5 +17,6 @@ BvProp_CanBeReplacedBy_MustardGaz : 0,
 BvProp_Pumpable_ByPump_T2 : 1,
 BvProp_Loadable_ByLoader_L1 : 0,
 Documentation_PageNum : 1258
+};
 }
 )

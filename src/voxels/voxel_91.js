@@ -1,4 +1,8 @@
-Voxelarium.Voxels.add( "Fire explosion", {
+Voxelarium.Voxels.add( class FireExplosion extends Voxelarium.VoxelType {
+static id = 91;
+static title = "Fire explosion";
+static properties = {
+rigid : false,
 Draw_TransparentRendering:0,
 Draw_FullVoxelOpacity:1,
 MiningHardness : 2000,
@@ -9,5 +13,6 @@ BvProp_CanTriggerBomb:1,
 BvProp_Harming:1,
 HarmingLifePointsPerSecond:1000.0,
 Documentation_PageNum : 0
+};
 }
 )

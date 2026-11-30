@@ -1,33 +1,43 @@
-import * as THREE from "../three.js/build/three.module.js"
+import THREE from "../three.loader.js"
 import {consts,Vector4Pool,Vector3Pool} from "../three.js/personalFill.js"
 import {db} from "./Voxelarium.db.js"
 
 function controls( object, domElement ) {
-		this.object = object;
+
+
+	this.object = object;
 	var scope = this;
 	let mode = 0; // default to game cursor
 	this.domElement = domElement ;
 	this.camera = null;
 
+	// Declared out here, not inside the `if` below, because checkCursor closes
+	// over it. Inside the block it was block-scoped to the if, so checkCursor
+	// threw "wasAt is not defined" the moment anything called lockTextEntry --
+	// which only the front page does, which is why index2.html never saw it.
+	let wasAt = null;
+
 	this.nameEntryField = document.getElementById( 'playerNameEntry' );
+	if( this.nameEntryField ) {
 	this.nameEntryField.style.fontSize = "1%";
 	this.nameEntryField.style.border = "none";
 	this.nameEntryField.style.width = 0;
 	this.nameEntryField.value = db.player.name;
-        db.player.on( "name", (name) =>{
+   db.player.on( "name", (name) =>{
 		scope.nameEntryField.value = db.player.name;
 		if( lockInput )
 			lockInput( scope.nameEntryField.value, scope.nameEntryField.selectionStart );
         	
         } );
-	let wasAt = this.nameEntryField.selectionStart;
+	wasAt = this.nameEntryField.selectionStart;
 	this.nameEntryField.addEventListener( "input", (evt)=>{
 		if( lockInput )
 			lockInput( scope.nameEntryField.value, scope.nameEntryField.selectionStart );
 		 
 	});
-        function checkCursor() {
-		if( lockInput ) {
+	}
+   function checkCursor() {
+		if( lockInput && scope.nameEntryField ) {
 	        	const isAt = scope.nameEntryField.selectionStart;
         	        if( isAt != wasAt ) {
                 		wasAt = isAt;
@@ -41,7 +51,7 @@ function controls( object, domElement ) {
 	this.voxelSelector = null;
 	this.clusters = null;
 	this.mouseRay = { n : consts.Vector3Zero.clone(), o: new THREE.Vector3().delete() }
-	this.mouseClock = new THREE.Clock();
+	this.mouseClock = new THREE.Timer();
 	this.mouseEvents = [];
 	this.setDOM = (dom)=>{
 	scope.domElement = dom;
@@ -78,12 +88,19 @@ function controls( object, domElement ) {
 	}
 	this.lockTextEntry = function( cb ) {
 		lockInput = cb;
+		// Focus it ONCE, here, rather than on every keystroke as the forwarding
+		// path used to. A focus() per key is what made the caret jump around.
+		if( scope.nameEntryField ) {
+			scope.nameEntryField.focus();
+			wasAt = scope.nameEntryField.selectionStart;
+		}
                 setTimeout( checkCursor, 100 );
 	}
 	this.setMode = function(mode_){
 	mode = mode_;
 	}
 	this.update = function(delta) {
+		this.mouseClock.update( performance.now() );
 		switch( mode ) {
 		case 0:
 			Voxelarium.controls.game.update(delta);
@@ -182,19 +199,31 @@ function onTouchCancel(event) {
 				scope.setMouseRay( Voxelarium.camera, event );
 
 		}
+	// Whose keyboard is this?
+	//
+	// The old test was `event.target !== scope.domElement` -- the canvas, and
+	// nothing else. Two things break on that. A canvas is only focusable if it
+	// is given a tabindex, so on a page that does not set one every key event
+	// targets <body> and was thrown away: on the front page TAB never switched
+	// mouse mode and pointer lock was never requested. And while a name is
+	// being entered the hidden input MUST hold focus or it captures nothing, so
+	// it has to count as ours as well, or typing a name turns TAB off.
+	function ours( target ) {
+		return !target
+			|| target === scope.domElement
+			|| target === document.body
+			|| target === scope.nameEntryField;
+	}
+
 	function onKeyUp( event ) {
-		if( event.target !== scope.domElement ){
-			return
-		}
+		if( !ours( event.target ) ) return;
 		if( event.keyCode === 9 ) {
 			tabDown = false;
 			event.preventDefault();
 		}
 		else if( mode === 0 && lockInput ) {
-			const ev = new KeyboardEvent( event );
-			scope.nameEntryField.focus();
-			scope.nameEntryField.dispatchEvent( ev );
-                        
+			// The field has focus and the browser is already delivering this
+			// key to it. See the note in onKeyDown for what used to be here.
 			return;
 		}
 		else switch( mode ) {
@@ -210,9 +239,8 @@ function onTouchCancel(event) {
 	}
 
 	function onKeyDown( event ) {
-		if( event.target !== scope.domElement ){
-			return
-		}
+		//console.log( "key Down:", event, event.target, scope.domElement );
+		if( !ours( event.target ) ) return;
 
 		if( event.keyCode === 82 && event.ctrlKey ) {
 			return;
@@ -236,17 +264,27 @@ function onTouchCancel(event) {
 			}
 						event.preventDefault();
 		} else if( event.keyCode === 13 ) {
-           	Voxelarium.db.player.setName( scope.nameEntryField.value );
+			if( scope.nameEntryField )
+				Voxelarium.db.player.setName( scope.nameEntryField.value );
 			if( lockInput ) {
 				lockInput( null, -1 );
 			}
 			lockInput = null;
+			// Hand the keyboard back to the game, or the next keystroke still
+			// goes into the field nobody is looking at any more.
+			if( scope.domElement?.focus ) scope.domElement.focus();
 		} else {
 
 			if( mode === 0 && lockInput ) {
-				const ev = new KeyboardEvent( event );
-				scope.nameEntryField.focus();
-				scope.nameEntryField.dispatchEvent( ev );
+				// Let it through to the field, which has focus.
+				//
+				// What used to be here -- new KeyboardEvent( event ), focus(),
+				// dispatchEvent -- could not have worked: KeyboardEvent's
+				// constructor takes (type, init), so `new KeyboardEvent( event )`
+				// built an event whose TYPE was the stringified event and which
+				// carried no key at all. Dispatching it did nothing; the one
+				// effect of the branch was to swallow the real key on its way
+				// past, and to yank focus on every keystroke.
 				return;
 			}
 

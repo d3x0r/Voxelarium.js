@@ -1,9 +1,39 @@
 <html>
-<head></head>
+<head>
+<script type="importmap">
+{
+  "imports": {
+    "jsox": "./node_modules/jsox/lib/jsox.mjs",
+    "@d3x0r/user-database-remote/service": "./node_modules/@d3x0r/user-database-remote/serviceLogin.mjs",
+    "three": "./node_modules/three/build/three.webgpu.js",
+    "three/webgpu": "./node_modules/three/build/three.webgpu.js",
+    "three/tsl": "./node_modules/three/build/three.tsl.js",
+    "three/addons/": "./node_modules/three/examples/jsm/"
+  }
+}
+</script>
+<style>
+/* The scene is composited over the page with a clear alpha of 0.2 (see the
+   note in Voxelarium-Editor.js), so whatever the body is painted with shows
+   through everywhere the voxels are not. Against the browser default white
+   that washes the neon text out to grey. */
+body { background:#000; color:#8af; margin:0; font-family:sans-serif; overflow:hidden; }
+a { color:#6cf; }
+/* Fixed, and the page does not scroll. The canvas is sized to
+   window.innerWidth/innerHeight, so as a block element in flow it sat BELOW
+   the line of text above it: total height came out taller than the viewport,
+   which raised a scrollbar, which narrowed innerWidth, which raised a second
+   one. The scene ended up cropped and scrolled. */
+canvas { display:block; position:fixed; left:0; top:0; }
+#hud { position:relative; z-index:1; }
+</style>
+</head>
 <body>
-TAB key changes mouse mode... 
+<div id="hud">
+TAB key changes mouse mode...
 <a href="index2.html">Editor</a> <A href="https://github.com/d3x0r/Voxelarium.js">Source</a>
 <INPUT ID="playerNameEntry"></INPUT>
+</div>
 </body>
 
 <script type="module" src="Voxelarium.js"></script>

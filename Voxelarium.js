@@ -1,6 +1,6 @@
 import {Voxelarium} from "./src/Voxelarium.core.js"
-import {JSOX} from "/node_modules/jsox/lib/jsox.mjs"
-import config from "/config.jsox";
+import {JSOX} from "jsox"
+import config from "./config.jsox";
 
 
 const style = document.createElement( "link" );
@@ -64,24 +64,92 @@ if( typeof Voxelarium === "undefined" ){
     this.Voxelarium = {};
 //	var Voxelarium;
 }
-window.Voxelarium = Voxelarium;
+globalThis.Voxelarium = window.Voxelarium = Voxelarium;
+
+// Every setting has three ways in, because the two hosts have different ones:
+// the desktop build is started by a batch file and sets environment variables,
+// while a browser tab has no environment at all. So each flag also answers to a
+// query parameter and to a localStorage key, in this order --
+//
+//   ?xray=0              this load only; the one to paste into a URL
+//   localStorage vox.xray     sticks across reloads; Voxelarium.setFlag() sets it
+//   VOX_GLOW_XRAY=0      the desktop build (go.bat)
+//   the default
+//
+// "1"/"true"/"yes" enable, and so does a bare "?vr" -- a parameter written with
+// no value is asking for the thing, not for the empty string.
+const params = ( typeof location !== "undefined" && location.search )
+	? new URLSearchParams( location.search ) : null;
+
+function truthy( v ) { return v === "" || v === "1" || v === "true" || v === "yes"; }
+
+// localStorage is absent in node and THROWS rather than returning null in a
+// browser with site data blocked, so neither case may reach the caller.
+function stored( key ) {
+	try { return globalThis.localStorage?.getItem( "vox." + key ) ?? undefined; }
+	catch( err ) { return undefined; }
+}
+
+function flag( key, envName, dflt ) {
+	const q = params?.get( key );
+	if( q !== null && q !== undefined ) return truthy( q );
+	const s = stored( key );
+	if( s !== undefined ) return truthy( s );
+	const v = globalThis.process?.env?.[ envName ];
+	if( v === undefined ) return dflt;
+	return truthy( v );
+}
+
 Object.assign( Voxelarium, { VERSION : "0.0.1",
 	  Settings : {
-	     VR : false,
-	     AltSpace : false,
-	      use_basic_material : false,
-	      use_vive : false,
+	     VR : flag( "vr", "VOX_VR", false ),
+	     AltSpace : flag( "altspace", "VOX_ALTSPACE", false ),
+	      use_basic_material : flag( "basic_material", "VOX_BASIC_MATERIAL", false ),
+	      use_vive : flag( "vive", "VOX_VIVE", false ),
+	      // (There was a smooth_mesh flag here. Terrain goes to the isosurface
+	      // and manufactured shapes stay cubes because each voxel TYPE says
+	      // which it is -- `rigid` in src/voxels/voxel_<n>.js -- so there is
+	      // nothing left for a global switch to decide. See src/meshLayers.js.)
+	      // Selector glow draws through solids.
+	      //
+	      // Defaults ON, which is what the editor has always done -- this is a
+	      // mode, not a change of behaviour. Turn it off (?xray=0, or
+	      // VOX_GLOW_XRAY=0) and the glow is occluded by the world like
+	      // anything else, leaving only the wireframe box showing through.
+	      glow_xray : flag( "xray", "VOX_GLOW_XRAY", true ),
 	  }
 	}
 );
 
+// Settings is frozen below and the meshers read it as the world loads, so this
+// deliberately only changes what the NEXT load does -- from the console:
+//   Voxelarium.setFlag( "smooth", true ); location.reload();
+Voxelarium.setFlag = function( key, on ) {
+	try {
+		if( on === undefined ) globalThis.localStorage?.removeItem( "vox." + key );
+		else globalThis.localStorage?.setItem( "vox." + key, on ? "1" : "0" );
+	} catch( err ) {
+		console.warn( "setFlag: localStorage is not writable here -", err.message );
+		return false;
+	}
+	return true;
+};
+
+// The updateVoxelariumSettings() hook below cannot fire under ESM: the HTML
+// pages defined that function as a peer <script> before these loaded, but an
+// imported module is fully evaluated *before* the importing module's body
+// runs, so Voxelarium-Editor.js assigns it to globalThis strictly after this
+// point. It is kept for the browser pages, where the ordering still works.
+//
+// Environment variables are the mechanism that works in both: see go-vr.bat.
+// `process` is guarded because this file is shared with the browser.
 if( typeof updateVoxelariumSettings === 'function' ){
   updateVoxelariumSettings();
 }
 
 Object.freeze( Voxelarium.Settings );
 
-import * as THREE from "./three.js/build/three.module.js"
+import THREE from "./three.loader.js"
 
 import  "./three.js/personalFill.js"
 
@@ -89,13 +157,22 @@ import {db} from "./src/Voxelarium.db.js"
 
 
 // does a canned login form, and on successful login requests the service.
-import {requestService} from "/node_modules/@d3x0r/user-database-remote/requestService.js"
 
-requestService( "d3x0r.org", "Voxelarium(js)", (token)=>{
-	db.connect( token );
-	console.log( "Got key for service... start connecting to service..." );
+if(0)
+import( "@d3x0r/user-database-remote/service").then( (module)=>{
+
+	const {requestService} = module;
+	requestService( "d3x0r.org", "Voxelarium(js)", (token)=>{
+		db.connect( token );
+		console.log( "Got key for service... start connecting to service..." );
+	} );
+
+} ).catch( (err)=>{
+
+	db.connect( {name:"single-user", svc:{addr:{port:location.port}, key:["key1", "key2"]}} );
+
 } );
-
+else 	db.connect( {name:"single-user", svc:{addr:{port:location.port}, key:["key1", "key2"]}} );
 
 
 //if( Voxelarium.Settings.AltSpace )
@@ -121,7 +198,7 @@ if( Voxelarium.Settings.VR ) {
 }
 */
 
-Voxelarium.clock = new THREE.Clock()
+Voxelarium.clock = new THREE.Timer()
 
 Voxelarium.controls = { orbit:null
 	, natural : null
@@ -144,33 +221,14 @@ Voxelarium.controls = { orbit:null
 import {myPerspective} from './three.js/my_perspective.js'
 import {glow} from "./three.js/glow.renderer.js";
 
+// Post-processing now lives in three.js/glow.renderer.js (TSL PostProcessing chain).
+// The old three.js.post/* shim is no longer imported; it predates WebGPURenderer.
 import( "./three.js/js/renderers/Projector.js" )
-import( "./three.js/three.js.post/shaders/CopyShader.js")
-import( "./three.js/three.js.post/shaders/HorizontalBlurShader.js")
-import( "./three.js/three.js.post/shaders/VerticalBlurShader.js")
-import( "./three.js/three.js.post/EffectComposer.js").then( ()=>{
-	import( "./three.js/three.js.post/BloomPass.js")
-	import( "./three.js/three.js.post/ClearPass.js")
-	import( "./three.js/three.js.post/MaskPass.js")
-	import( "./three.js/three.js.post/RenderPass.js")
-	import( "./three.js/three.js.post/ShaderPass.js")
-	import( "./three.js/three.js.post/TexturePass.js")
-})
 
 
 
 
-Voxelarium.camera = new THREE.PerspectiveCamera( 90, window.innerWidth / window.innerHeight, 0.001, 10000 );
-myPerspective( Voxelarium.camera.projectionMatrix, 90, window.innerWidth / window.innerHeight, 0.01, 10000 );
 
-  import {controls as oControls } from "./three.js/orbit_controls.js"
-  Voxelarium.controls.orbit = new oControls(Voxelarium.camera);
-  import {controls as nControls } from "./three.js/NaturalCamera.js"
-  Voxelarium.controls.natural = new nControls(Voxelarium.camera);
-  import {controls as gControls } from "./three.js/gameMouse.js"
-  Voxelarium.controls.game = new gControls(Voxelarium.camera);
-  import {controls as coreControls } from "./src/controls.js"
-  Voxelarium.controls.core = new coreControls(Voxelarium.camera);
 
 
 
@@ -187,11 +245,12 @@ import( "./src/cluster.js")
 import( "./src/world.js")
 
 import( "./src/geometrybasicbuffer.js")
-import( "./src/geometrybuffer.js")
+import( "./src/geometrybuffer.js").then( (module)=>Voxelarium.GeometryBuffer = module.GridGeometryBuffer );
 import( "./src/geometrymaterial.js")
 import( "./src/geometrybuffer.mono.js")
 import( "./src/geometrymaterial.mono.js")
-import( "./src/textureAtlas.canvas.js")
+
+await import( "./src/textureAtlas.sack.image.js").catch( ()=>import( "./src/textureAtlas.canvas.js") )
 
 import( "./src/voxelSelector.js")
 
@@ -204,7 +263,7 @@ import( "./src/voxels.js" )  // must be after atlas
 import( "./src/voxel_inventory.js")  // must be after voxels
 
 function tick() {
-	if( Voxelarium.World && Voxelarium.Inventory  && Voxelarium.db && Voxelarium.Voxels && Voxelarium.Sector)
+	if( Voxelarium.GeometryShader && Voxelarium.GeometryBuffer && Voxelarium.World && Voxelarium.Inventory  && Voxelarium.db && Voxelarium.Voxels && Voxelarium.Sector)
         {
             Voxelarium.TextureAtlas.init( 32, 64 );
 

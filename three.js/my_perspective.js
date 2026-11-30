@@ -37,6 +37,7 @@ function myPerspective( m, fovy, aspect, zNear, zFar ) {
 	 m.elements[12+2] = -2.0 * zNear * zFar / deltaZ;
 //		#endif
 	 m.elements[12+3] = 0;
+console.log( "m:", m );
 	 m.origin.x = m.elements[12]
 	 m.origin.y = m.elements[13]
 	 m.origin.z = m.elements[14]

@@ -1,4 +1,5 @@
-import {
+import THREE from "../../../three.loader.js";
+const{
 	Box3,
 	Color,
 	DoubleSide,
@@ -8,7 +9,7 @@ import {
 	Vector2,
 	Vector3,
 	Vector4
-} from 'three';
+}=THREE;
 
 class RenderableObject {
 

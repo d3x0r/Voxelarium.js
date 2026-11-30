@@ -1,7 +1,9 @@
-import {
+
+import THREE from "../../../three.loader.js";
+const{
 	StereoCamera,
 	Vector2
-} from '../../build/three.module.js';
+}= THREE;
 
 class StereoEffect {
 

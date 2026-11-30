@@ -1,13 +1,10 @@
 ﻿"use strict";
 
-import * as THREE  from "./three.js/build/three.module.js"
+import THREE from "./three.loader.js"
 window.THREE = THREE;
-import {Voxelarium,glow} from "./Voxelarium-dual-view.js"
+import {Voxelarium} from "./Voxelarium-dual-view.js"
 import {consts,Vector3Pool} from "./three.js/personalFill.js"
 import {myPerspective} from './three.js/my_perspective.js'
-import {SmoothMesher} from './src/mesher.smooth.js'
-
-import {XRButton} from "./three.js/jsm/webxr/XRButton.js"
 
 //var words1 = voxelUniverse.createTextCluster( "Hello World" );
 //var glow = require( './glow.renderer.js' );
@@ -105,9 +102,15 @@ function setupViveControls( scene ) {
 		camera = Voxelarium.camera;
 		if( !Voxelarium.Settings.VR ) {
 
-			Voxelarium.renderer = renderer = new THREE.WebGLRenderer();
+			Voxelarium.renderer = renderer = new THREE.WebGPURenderer();
 			renderer.domElement.setAttribute( "tabindex", 1 )
+			// One explicit clear per frame, then both viewports drawn into it.
+			// On WebGPURenderer autoClear alone is not enough -- the colour and
+			// depth flags decide each pass's loadOp, so all three go off.
 			renderer.autoClear = false;
+			renderer.autoClearColor = false;
+			renderer.autoClearDepth = false;
+			renderer.setClearColor( 0x101018, 1.0 );
 			renderer.setSize( window.innerWidth, window.innerHeight );
 			window.addEventListener( "resize", ()=>{
 				myPerspective( Voxelarium.camera.projectionMatrix, 90, window.innerWidth/2 / window.innerHeight, 0.01, 10000 );
@@ -131,111 +134,25 @@ function setupViveControls( scene ) {
 			Voxelarium.controls.setDOM( renderer.domElement );
 
 			camera.matrixAutoUpdate = false;
-			camera.position.y = 3.3;
-			camera.position.x = 1.5;
-			camera.position.z = 1.5;
+			// Just inside the near edge of the generated field (3x3 sectors =
+			// 9.6 units square), at about eye height, looking down -Z toward
+			// the wall.
+			camera.position.y = 0.8;
+			camera.position.x = 4.8;
+			camera.position.z = 8.0;
 			camera.matrix.origin.copy( camera.position );
 			
 			Voxelarium.camera2.matrixAutoUpdate = false;
 			Voxelarium.camera2.matrix.copy( camera.matrix );
-			
 
-			if ( !renderer.extensions.get('WEBGL_depth_texture') ) {
-					          supportsExtension = false;
-					const c = document.querySelector('#error');
-					if(c) c.style.display = 'block';
-					       //  return;
-			}
-
-  			if( !Voxelarium.Settings.use_basic_material ){
-  							glow.makeComposers( renderer, scene
-  								, ()=>{
-  									clusters.forEach( (cluster)=>{ cluster.SectorList.forEach( (sector)=>{
-  										sector.solid_geometry.geometry.uniforms.edge_only = 0;
-  									})})
-  								}
-  								, scene2
-  								, ()=>{
-  									clusters.forEach( (cluster)=>{ cluster.SectorList.forEach( (sector)=>{
-  										sector.solid_geometry.geometry.uniforms.edge_only = 1;
-  									})})
-  								}
-  								, scene3
-  							);
-  					 }
+			// WebGPU's device comes up asynchronously; render() needs it.
+			await renderer.init();
 		}
 		else {
-                       // is VR...
-			if( !Voxelarium.Settings.AltSpace ) {
-
-			let supported = await navigator.xr.isSessionSupported('immersive-vr');
-			if (supported) {
-			//ShowEnterVRButton();
-			//let xrSession = await navigator.xr.requestSession('immersive-vr');
-			//let xrLayer = new XRWebGLLayer(session, gl);
-			//session.updateRenderState({ baseLayer: xrLayer })
-
-			}
-				/*
-					navigator.getVRDisplays().then(function(displays) {
-					if (displays.length > 0) {
-						vrDisplay = displays[0];
-					}
-					});
-				*/
-				Voxelarium.renderer = renderer = new THREE.WebGLRenderer( { antialias: true } );
-				if( supported ) {
-					document.body.appendChild( XRButton.createButton( renderer ) );
-					renderer.xr.enabled = true;
-					renderer.xr.setReferenceSpaceType( 'local' );
-				}
-				renderer.setPixelRatio( window.devicePixelRatio );
-				renderer.setSize( window.innerWidth, window.innerHeight );
-				renderer.sortObjects = false;
-				renderer.autoClear = false;
-				renderer.shadowMap.enabled = true;
-				renderer.gammaInput = true;
-				renderer.gammaOutput = true;
-
-				document.body.appendChild( renderer.domElement );
-				renderer.domElement.setAttribute( "tabindex", 1 )
-				//effect = new THREE.VREffect( renderer );
-				//effect.autoSubmitFrame = false;
-				//effect.autoClear = false;
-				//effect.setSize( window.innerWidth, window.innerHeight );
-
-
-									if( !Voxelarium.Settings.use_basic_material ){
-													glow.makeComposers( effect, scene
-														, ()=>{
-															clusters.forEach( (cluster)=>{ cluster.SectorList.forEach( (sector)=>{
-																sector.solid_geometry.geometry.uniforms.edge_only = 0;
-															})})
-														}
-														, scene2
-														, ()=>{
-															clusters.forEach( (cluster)=>{ cluster.SectorList.forEach( (sector)=>{
-																sector.solid_geometry.geometry.uniforms.edge_only = 1;
-															})})
-														}
-														, scene3
-													);
-											 }
-
-		 		if ( typeof WEBVR !== "undefined" )
-					if ( WEBVR.isAvailable() === true ) {
-
-						document.body.appendChild( WEBVR.getButton( effect ) );
-
-					} else {
-						document.body.appendChild( WEBVR.getMessage() );
-
-					}
-
-			} else { // is AltSpace
-
-			}
-			setupViveControls( scene );
+			// VR went through WebGLRenderer + XRButton, which WebGPURenderer
+			// does not support; see the VR notes in the main editor.
+			console.warn( "dual view: VR is not supported on the WebGPU path" );
+			return;
 		}
 
 
@@ -302,9 +219,9 @@ function render() {
 	spanPosition.textContent = "(" + camera.matrix.origin.x.toFixed(2) + "," + camera.matrix.origin.y.toFixed(2) + "," + camera.matrix.origin.z.toFixed(2)+  ")";
 	const u = Voxelarium.geometryShader.uniforms;
 	if( u  ){
-		u.enableAberration.value = chkAberration.checked;
-		u.enableLorentz.value = chkLorentz.checked;
-		u.enableContract.value = chkContract.checked;
+		u.enableAberration.value = chkAberration.checked ? 1 : 0;
+		u.enableLorentz.value = chkLorentz.checked ? 1 : 0;
+		u.enableContract.value = chkContract.checked ? 1 : 0;
 		if( chkTransparent.checked )
 			Voxelarium.geometryShader.side = THREE.DoubleSide;
 		else
@@ -341,89 +258,31 @@ function render() {
 		Voxelarium.geometryShader.uniformsNeedUpdate = true;
 	}
 
-	if( Voxelarium.Settings.VR ) {
-
-		if( Voxelarium.Settings.AltSpace ){
-			try {
-				renderer.render( sceneRoot );
-				renderer.render( scene );
-			}catch( err ) {
-				console.log( err );
-			}
-		}
-    else if( Voxelarium.Settings.use_basic_material ) {
-
-		[Voxelarium.camera, Voxelarium.camera2].forEach( (camera,id)=>{
-			const renderer = glow.renderer;
-			if( id ) {
-				renderer.setViewport( 0, 0, window.innerWidth, window.innerHeight );
-				renderer.setScissor( 0, 0, window.innerWidth, window.innerHeight );
-				renderer.setScissorTest( true );
-				renderer.setClearColor( 0x300000,1.0 );
-				finalshader2.uniforms[ "tGlow" ].value = glowcomposer2.renderTarget2;
-				finalshader2.uniforms[ "tGlowDepth" ].value = renderTargetGlow2.depthTexture.texture;
-				finalshader2.uniforms[ "tDiffuseDepth" ].value = renderTarget2.depthTexture.texture;
-				finalshader2.uniforms[ "cameraNear"].value = camera.near;
-				finalshader2.uniforms[ "cameraFar"].value = camera.far;
-		
-			}else {
-				renderer.setViewport( window.innerWidth/2, 0, window.innerWidth/2, window.innerHeight );
-				renderer.setScissor( window.innerWidth/2, 0, window.innerWidth/2, window.innerHeight );
-				renderer.setScissorTest( true );
-				renderer.setClearColor( 0x003000,1.0 );
-				finalshader.uniforms[ "tGlow" ].value = glowcomposer.renderTarget2;
-				finalshader.uniforms[ "tGlowDepth" ].value = renderTargetGlow.depthTexture.texture;
-				finalshader.uniforms[ "tDiffuseDepth" ].value = renderTarget.depthTexture.texture;
-				finalshader.uniforms[ "cameraNear"].value = camera.near;
-				finalshader.uniforms[ "cameraFar"].value = camera.far;
-		
-			}
-	
-		effect.render( scene, camera );
-		  effect.render( scene2, camera );
-		  effect.render( scene3, camera );
-		  effect.submitFrame();
-		});
-		}
-		else
-	    glow.render( effect );
-
-	}
-	else {
-		if( Voxelarium.Settings.use_basic_material ) {
-			renderer.clear();
-			[Voxelarium.camera, Voxelarium.camera2].forEach( (camera,id)=>{
-				if( id ) {
-					renderer.setViewport( 0, 0, window.innerWidth, window.innerHeight );
-					renderer.setScissor( 0, 0, window.innerWidth, window.innerHeight );
-					renderer.setScissorTest( true );
-					renderer.setClearColor( 0x300000,1.0 );
-			
-				}else {
-					renderer.setViewport( window.innerWidth/2, 0, window.innerWidth/2, window.innerHeight );
-					renderer.setScissor( window.innerWidth/2, 0, window.innerWidth/2, window.innerHeight );
-					renderer.setScissorTest( true );
-					renderer.setClearColor( 0x003000,1.0 );
-			
-				}
-		
-				renderer.render( scene, camera );
-				renderer.render( scene2, camera );
-				renderer.render( scene3, camera );
-			});
-
-		}
-		else
-			glow.render( effect );
-  }
+	// Two viewports into one frame: the orthographic overview on the left, the
+	// observer's perspective on the right. They do not overlap, so one clear
+	// serves both and each draws straight into its own half. (This used to go
+	// through the EffectComposer glow chain; that predates WebGPURenderer.)
+	const w = window.innerWidth, h = window.innerHeight;
+	renderer.setScissorTest( false );
+	renderer.clear();
+	[ Voxelarium.camera2, Voxelarium.camera ].forEach( ( cam, id ) => {
+		const x = id ? w / 2 : 0;
+		renderer.setViewport( x, 0, w / 2, h );
+		renderer.setScissor( x, 0, w / 2, h );
+		renderer.setScissorTest( true );
+		renderer.render( scene, cam );
+		renderer.render( scene2, cam );
+		renderer.render( scene3, cam );
+	} );
+	renderer.setScissorTest( false );
 }
 //render();
 
-var clock = new THREE.Clock();
+var clock = new THREE.Timer();
 var db_delta = 0;
 var start = Date.now();
 function animate() {
-	var delta = clock.getDelta();
+	clock.update(); var delta = clock.getDelta();
 	var now = Date.now();
 	//if( delta > 0.033 || (now - start) > 50 )
 	//	console.log( "Tick is:", delta, now - start );
@@ -448,8 +307,6 @@ function animate() {
 		}
 
 		Voxelarium.selector.update();
-if( Voxelarium.inventory )
-		Voxelarium.inventory.animate( camera, delta );
 
 		if( slow_animate )
 			requestAnimationFrame( slowanim );
@@ -472,43 +329,68 @@ if( (Date.now() - start) > 50 ) {
 
 
 
+// The world this page builds for itself. No world service is involved -- the
+// page has to run from a plain static server -- so the content is computed
+// here from position, out of the page's own voxel set (src/dualViewVoxels.js):
+// a checkered floor, a lattice of pillars, and one long wall. Long straight
+// runs are what make length contraction and light delay easy to read.
+//
+//   ?world=block   the original demo: one sector, completely solid.
+//   ?world=N       an N x N field of sectors (default 3).
+function generateWorld( cluster ) {
+	const types = Voxelarium.Voxels.types;
+	const pick = ( i ) => types[ 1 + ( ( i % 8 ) + 8 ) % 8 ];
+	const param = new URLSearchParams( location.search ).get( "world" );
+	const S = cluster.sectorSizeX;
+
+	if( param === "block" ) {
+		const sector = cluster.createSector( 0, 0, 0 );
+		sector.fillSector( pick( 1 ) );
+		return [ sector ];
+	}
+
+	const N = Math.max( 1, Math.min( 8, Number( param ) || 3 ) );
+	const span = N * S;
+	const sectors = [];
+	for( let sz = 0; sz < N; sz++ ) for( let sx = 0; sx < N; sx++ ) {
+		const sector = cluster.createSector( sx, 0, sz );
+		sectors.push( sector );
+		for( let z = 0; z < S; z++ ) for( let x = 0; x < S; x++ ) {
+			const gx = sx * S + x, gz = sz * S + z;
+			// floor: 4x4 checker
+			sector.setCube( x, 0, z, ( ( ( gx >> 2 ) + ( gz >> 2 ) ) & 1 ) ? pick( 7 ) : pick( 5 ) );
+			// pillars on an 8-voxel lattice, heights from a cheap hash
+			if( gx % 8 === 4 && gz % 8 === 4 ) {
+				const height = 3 + ( ( gx * 7 + gz * 13 ) % 12 );
+				const t = pick( ( gx >> 3 ) + ( gz >> 3 ) );
+				for( let y = 1; y <= height && y < S; y++ ) sector.setCube( x, y, z, t );
+			}
+			// one long wall across the whole field, with a doorway every 16
+			if( gz === 2 && gx > 0 && gx < span - 1 && ( gx % 16 ) > 2 ) {
+				for( let y = 1; y <= 4; y++ ) sector.setCube( x, y, z, pick( 2 ) );
+			}
+		}
+	}
+	return sectors;
+}
+
 function initVoxelarium() {
 	var basicMesher = Voxelarium.BasicMesher(  );
-	let smoothMesher = new SmoothMesher();
 	var voxelUniverse = Voxelarium.World();
 	var geometryShader;
-
-	var geometryMaterial = Voxelarium.Settings.use_basic_material
-			? Voxelarium.GeometryBasicBuffer()
-			: Voxelarium.GeometryBuffer();
 
 	Voxelarium.geometryShader = geometryShader = Voxelarium.Settings.use_basic_material
 			? new THREE.MeshBasicMaterial()
 	    : Voxelarium.GeometryShader();
 
-	//Voxelarium.TextureAtlas.init( 32, 64 );
-	//geometryShader
-
 		Voxelarium.db.init( ()=>{
-			//geometryShader.uniforms.map.value = Voxelarium.TextureAtlas.texture;
-			geometryShader.vertexColors = THREE.VertexColors;
-			if( geometryShader.uniforms )
-				geometryShader.uniforms.mymap.value = Voxelarium.TextureAtlas.texture;
-			else
-				geometryShader.map = Voxelarium.TextureAtlas.texture;
-			//geometryShader.needsUpdate = true;
-			//document.body.appendChild( Voxelarium.TextureAtlas.canvas );
-			//mesh.material.needsUpdate = true;
-
-
-			//geometryShaderMono = Voxelarium.GeometryShaderMono();
-			//scene2.add( new THREE.Mesh( geometryMaterial.geometry, geometryShader) );
-
+			// No id: an ephemeral cluster, so createSector never asks a db for
+			// contents (see cluster.js) -- what generateWorld writes is final.
 			var cluster = voxelUniverse.createCluster( basicMesher, 0.1 );
+			// This page has no isosurface pass, so every type is a cube here.
+			cluster.allCubes = true;
 			cluster.THREE_solid = new THREE.Object3D();
 			cluster.THREE_solid.frustumCulled = false;
-			if( Voxelarium.Settings.AltSpace )
-				cluster.THREE_solid.userData.altspace = { collider: { enabled: false } };
 			scene2.add( cluster.THREE_solid );
 			clusters.push( cluster );
 			cluster.pivot.add( Vector3Pool.new( cluster.voxelUnitSize * ( cluster.sectorSizeX/2 )
@@ -517,40 +399,27 @@ function initVoxelarium() {
 
 			Voxelarium.controls.orbit.center = cluster.pivot;
 			Voxelarium.controls.game.clusters = clusters;
-
-			//var sector = Voxelarium.Sector(cluster,0,-1,0);
-			var sector = cluster.createSector( 0, 0, 0 );
-			sector.fillSector(Voxelarium.Voxels.types[2]);
-
-			//var s = sector.stringify();
-			//sector.decode( s );
-			//console.log( "sector encode looks like", s );
-			basicMesher.initCulling( sector );
-
-			// this was patched/hacked to do the full sector including
-			// neighbors if they exist.
-			basicMesher.SectorUpdateFaceCulling( sector, true )
-			//basicMesher.SectorUpdateFaceCulling_Partial( cluster, sector, Voxelarium.FACEDRAW_Operations.ALL, true )
-			basicMesher.MakeSectorRenderingData( sector );
-
 			Voxelarium.db.world.cluster = cluster;
-			Voxelarium.db.world.loadSector( sector ); // hook into database event read.
 
-			cluster.THREE_solid.add( sector.THREE_solid = new THREE.Mesh( sector.solid_geometry.geometry, geometryShader ) );
-			sector.THREE_solid.frustumCulled = false;
+			// Fill every sector before culling any, so faces against a
+			// neighbour that is already populated get culled.
+			const sectors = generateWorld( cluster );
+			for( const sector of sectors ) {
+				basicMesher.initCulling( sector );
+				basicMesher.SectorUpdateFaceCulling( sector, true );
+			}
+			for( const sector of sectors ) {
+				basicMesher.MakeSectorRenderingData( sector );
+				cluster.THREE_solid.add( sector.THREE_solid = new THREE.Mesh( sector.solid_geometry.geometry, geometryShader ) );
+				sector.THREE_solid.frustumCulled = false;
+			}
+
 			scene2.add( Voxelarium.selector.meshGlow );
 			scene3.add( Voxelarium.selector.mesh );
-			if( Voxelarium.inventory )
-			
-			scene3.add( Voxelarium.inventory.THREE_solid );
 
 			requestAnimationFrame( animate );
 		}, 8);
-	//});
-
-
 }
-
 
 
 var instanceRef;

@@ -1,5 +1,5 @@
 "use strict";
-import * as THREE from "../three.js/build/three.module.js"
+import THREE from "../three.loader.js"
 import {Voxelarium} from "./Voxelarium.core.js"
 import {consts} from "../three.js/personalFill.js"
 import {keys} from "./constants.js"
@@ -12,7 +12,7 @@ function InventoryItem ( voxelType ) {
         THREE_solid : null,
         geometry : Voxelarium.Settings.use_basic_material
 					? Voxelarium.GeometryBasicBuffer()
-					: Voxelarium.GeometryBuffer() ,
+					: Voxelarium.GeometryBuffer( { edgeColorOrder: "rgb" } ) ,
 
     }
     item.geometry.makeVoxCube( 0.25, voxelType );
@@ -151,7 +151,7 @@ Voxelarium.Inventory = function( geometryShader,domElement ) {
 		function setGeometry() {
 			const item = InventoryItem( voxel );
                         // a new texture , might have changes prior UVs
-                        inventory.items.forEach( i=>i.geometry && i.geometry.updateVoxCube( i.voxelType ) )
+                        //inventory.items.forEach( i=>i.geometry && i.geometry.updateVoxCube( i.voxelType ) )
 
 			inventory.items.push( item );
 			inventory.THREE_solid.add( item.THREE_solid = new THREE.Mesh( item.geometry.geometry, geometryShader ) );

@@ -1,4 +1,8 @@
-Voxelarium.Voxels.add( "Molten alloy", {
+Voxelarium.Voxels.add( class MoltenAlloy extends Voxelarium.VoxelType {
+static id = 115;
+static title = "Molten alloy";
+static properties = {
+rigid : false,
 Draw_TransparentRendering:0,
 Draw_FullVoxelOpacity:1,
 MiningHardness : 1000000,
@@ -11,5 +15,6 @@ BvProp_PlayerCanPassThrough:0,
 FrictionCoef:3000.0,
 Grip_Vertical:1.0,
 Documentation_PageNum : 0
+};
 }
 )
